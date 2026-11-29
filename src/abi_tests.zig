@@ -295,6 +295,66 @@ test "abi: typed stack arguments in calls and in signatures" {
     }
 }
 
+fn fsum(a: f32, b: f32, c: f32, d: f32, e: f32, f: f32, g: f32, h: f32, i: f32, j: f64, k: f32, n: i64) callconv(.c) f64 {
+    return @as(f64, a + b + c + d + e + f + g + h) + @as(f64, i) * 10 + j * 100 + @as(f64, k) * 1000 + @as(f64, @floatFromInt(n)) * 10000;
+}
+
+test "abi: f32 and f64 stack arguments (packed on Apple AArch64)" {
+    if (!can_run) return error.SkipZigTest;
+    for ([_]Spill{ .regs, .spill }) |sp| {
+        var g = try ir.parse(t.allocator,
+            \\func fs 12 f32 f32 f32 f32 f32 f32 f32 f32 f32 f64 f32 i64 -> f64
+            \\e:
+            \\  v12 = add.f32 v0 v1
+            \\  v13 = add.f32 v12 v2
+            \\  v14 = add.f32 v13 v3
+            \\  v15 = add.f32 v14 v4
+            \\  v16 = add.f32 v15 v5
+            \\  v17 = add.f32 v16 v6
+            \\  v18 = add.f32 v17 v7
+            \\  v19 = cvt.f64.f32 v18
+            \\  v20 = fconst.f64 10.0
+            \\  v21 = cvt.f64.f32 v8
+            \\  v22 = mul.f64 v21 v20
+            \\  v23 = add.f64 v19 v22
+            \\  v24 = mul.f64 v20 v20
+            \\  v25 = mul.f64 v9 v24
+            \\  v26 = add.f64 v23 v25
+            \\  v27 = mul.f64 v24 v20
+            \\  v28 = cvt.f64.f32 v10
+            \\  v29 = mul.f64 v28 v27
+            \\  v30 = add.f64 v26 v29
+            \\  v31 = mul.f64 v27 v20
+            \\  v32 = cvt.f64.i64 v11
+            \\  v33 = mul.f64 v32 v31
+            \\  v34 = add.f64 v30 v33
+            \\  ret v34
+        );
+        defer g.deinit();
+        var gcb = CodeBuffer.init(t.allocator);
+        defer gcb.deinit();
+        const gf = try compileFor(&g, &gcb, sp);
+        defer gf.release();
+        const q = gf.ptr(*const @TypeOf(fsum));
+        try t.expectEqual(fsum(1, 2, 3, 4, 5, 6, 7, 8, 0.5, 0.25, 3, 7), q(1, 2, 3, 4, 5, 6, 7, 8, 0.5, 0.25, 3, 7));
+        var f = try parseWith(
+            \\func callfs 2 f32 i64 -> f64
+            \\e:
+            \\  v2 = fconst.f64 0.25
+            \\  v3 = fconst.f32 3.0
+            \\  v4 = call.f64 @0 v0 v0 v0 v0 v0 v0 v0 v0 v0 v2 v3 v1
+            \\  ret v4
+        , &.{@intFromPtr(&fsum)});
+        defer f.deinit();
+        var cb = CodeBuffer.init(t.allocator);
+        defer cb.deinit();
+        const fun = try compileFor(&f, &cb, sp);
+        defer fun.release();
+        const p = fun.ptr(*const fn (f32, i64) callconv(.c) f64);
+        try t.expectEqual(fsum(1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 0.25, 3, -4), p(1.5, -4));
+    }
+}
+
 test "abi: text round-trip and verification of the call extensions" {
     const src =
         \\func g 3 i64 f64 i64 -> i64 f64 sret

@@ -50,14 +50,30 @@ const bytes = try m.write(gpa); // the .o file
 | `v1 = slot 0` | address of frame slot 0 |
 | `v2 = addr @sym 8` / `v2 = addr.direct @sym` | address of a symbol plus an addend: through the GOT, or PC-relative for a symbol defined in the same image |
 | `v3 = call @puts v1` / `v3 = call.f64 @half v2` | call a symbol; the result type is `i64` or the suffix; float arguments go in FP registers |
+| `v3 = call *v5 v1` / `v3 = call.f64 *v5 v2` | indirect call of the address in `v5` (it counts toward the 16 operands of a call) |
+| `v3, v4 = call.i64.f64 @f v1` | two-register (pair) result, the first in `v3` (of the first type), the second in `v4` |
+| `v3 = call @f sret v6 v1` | `v6` is the indirect-result address: x8 on AArch64, the first GP argument on x86-64 |
+| `func f 2 i64 i64 -> i64 f64` + `ret2 v4 v5` | function returning a pair |
+| `func f 3 i64 i64 f64 sret` | `v0` is the indirect-result address (it arrives in x8 on AArch64; on x86-64 in rdi, and the function returns it: `ret v0`) |
 | `v4 = load.u8/s8/u16/s16/u32/s32 v1 0` | narrow load, zero- or sign-extended to 64 bits |
 | `store.i8/i16/i32 v1 0 v4` | narrow store of the low bits |
 
-- Typed signatures and typed calls (a float argument or result) use registers only: up to 8 GP
-  and 8 FP arguments, counted separately (`error.TooManyParams` / `TooManyArgs` beyond). SysV
-  and AAPCS64 (Apple arm64 included); on Win64 a typed float signature or call is
-  `error.UnsupportedType`. For a typed call `al` holds the number of vector registers used
-  (SysV variadic calls).
+- Typed signatures and typed calls (a float argument or result, or one of the call extensions
+  above) are placed by `src/core/abi.zig`: GP and FP argument registers counted separately (6
+  GP + 8 FP on SysV, 8 + 8 on AAPCS64), the rest on the stack in order (8-byte slots; on Apple
+  arm64 a stack argument takes its natural size and alignment, so an `f32` takes 4 bytes; the
+  AArch64 Compiler follows Apple's rules for the host on macOS and for Mach-O modules). On Win64
+  a typed signature or call is `error.UnsupportedType`. For a typed call `al` holds the number
+  of vector registers used (SysV variadic calls).
+- Pair results take the first two result registers of their classes: `x0`/`x1` or `d0`/`d1`,
+  `rax`/`rdx` or `xmm0`/`xmm1`; a mixed pair returns in the first register of each class
+  (`x0` and `d0`, `rax` and `xmm0`). That is LLVM's lowering of a two-element struct return
+  (what rustc's scalar pairs use) and the C rule for a 16-byte struct of two integers or two
+  doubles; a C `struct { long; double; }` matches on SysV but not on AArch64 (C returns it in
+  `x0`/`x1`).
+- Indirect calls take the callee from a register (x17 on AArch64, r11 on x86-64), loaded
+  after the stack arguments; an indirect-result address goes to x8 last, so AArch64 slot
+  accesses that would need x8 go through x16 there.
 - `Func.needsObject()` is true when a function uses any of the above. The optimizer leaves such
   functions unchanged, the interpreter runs slots and narrow memory but returns
   `error.Unsupported` for `addr` and symbol or typed calls, and the x86 (32-bit) and RISC-V
@@ -68,15 +84,19 @@ const bytes = try m.write(gpa); // the .o file
 ## Testing
 
 - `src/object_tests.zig`: typed signatures and calls, slots and narrow memory executed on the
-  host JIT (also under Rosetta: `zig build test-core -Dtarget=x86_64-macos -Dtest-filter=object`),
-  the text round-trip, every target compiled into a module.
+  host JIT (also under Rosetta: `zig build test-core -Dtarget=x86_64-macos -frosetta
+  -Dtest-filter=object`), the text round-trip, every target compiled into a module.
+- `src/abi_tests.zig`: indirect calls, pair results and returns, indirect results and stack
+  arguments (both classes, `f32` packing on Apple) against C-ABI Zig functions on the host JIT,
+  with all registers and with two GP and two FP registers (everything spilled).
 - `src/core/object.zig`: ELF and Mach-O layout checks (headers, section bounds, symbol order,
   implicit addends), refused definitions and relocations.
 - `zig build test-objects` (part of `zig build test` on native, non-Windows builds):
   `tests/objects/gen.zig` writes an object per target (ELF x86-64, ELF AArch64, and on macOS
   hosts Mach-O arm64 and x86-64), Zig's linker links each with `tests/objects/main.c` (an
   imported `puts`, GOT and direct addresses, a direct call, float arguments and results, a
-  frame slot, `.rodata`, `.data`, `.data.rel.ro` and `.bss`), and the host's executable runs
+  frame slot, `.rodata`, `.data`, `.data.rel.ro` and `.bss`, a pair result and return, an
+  indirect call, an indirect result and a stack argument), and the host's executable runs
   and checks its output. The objects are installed to `zig-out/objects/` for inspection:
 
 ```sh
@@ -91,9 +111,9 @@ clang -arch x86_64 -o t tests/objects/main.c zig-out/objects/macho-x86_64.o && .
   show no source lines, and C++/Rust unwinding cannot pass through these functions.
 - No COFF (Windows) objects; the x86-64 Compiler follows the host's calling-convention family,
   so `addFunc` for x86-64 is refused on Windows hosts.
-- No stack-passed arguments in typed signatures or calls, no aggregates passed by value (pass
-  pointers to slots), no 128-bit integers, no indirect calls through a register, no TLS, no
-  COMDAT/sections per function.
+- No aggregates passed by value (pass pointers to slots, or use pairs and `sret`), no 128-bit
+  integers (producers split them into 64-bit halves and call compiler-rt, whose `__udivti3`
+  and friends return pairs), no TLS, no COMDAT/sections per function.
 - No `udiv`/`urem`/integer compare-to-value ops in the IR; producers emulate them with
   branches.
 

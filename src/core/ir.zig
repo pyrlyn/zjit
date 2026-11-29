@@ -1281,8 +1281,7 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
         else if (std.mem.eql(u8, first, "ret2")) blk2: {
             const a = try parseVReg(it.next());
             break :blk2 .{ .ret2 = .{ .a = a, .b = try parseVReg(it.next()) } };
-        }
-        else if (std.mem.eql(u8, splitMn(first)[0], "store")) blk2: {
+        } else if (std.mem.eql(u8, splitMn(first)[0], "store")) blk2: {
             const sfx = splitMn(first)[1];
             const width: Width = parseStoreWidth(sfx) orelse .w64;
             const sty: Type = if (sfx.len == 0 or width != .w64) .i64 else try parseType(sfx);

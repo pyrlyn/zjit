@@ -174,7 +174,7 @@ pub const Module = struct {
     /// address means nothing in an object file).
     pub fn addFunc(m: *Module, gpa: std.mem.Allocator, f: *const ir.Func, sym: u32, binding: Binding) !void {
         for (f.blocks.items) |b| for (b.ops.items) |o| switch (o) {
-            .call => |c| if (c.sym == ir.no_sym) return error.AbsoluteCall,
+            .call => |c| if (c.sym == ir.no_sym and !c.indirect) return error.AbsoluteCall,
             else => {},
         };
         var cb = cbuf.CodeBuffer.init(gpa);

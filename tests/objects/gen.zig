@@ -9,6 +9,9 @@ const object = jit.object;
 /// through the GOT), `table[1]` (a direct data address with an addend) and `half(n)` (a float
 /// function defined in the same object, called directly): returns `table[1] + (i64)(n * 0.5)`.
 /// `f32 scale(f32 x, i64 k)`: `x * k` through a frame slot (narrow stores and loads).
+/// `struct pair pairs(a, b)`: a pair result of `divmod2` (C), its quotient doubled by `twice`
+/// called through a GOT address (indirect call), returned as a pair. `struct big big(a, b)`:
+/// an indirect result, filled by `fill` (C, nine arguments: one on the stack).
 const funcs = [_]struct { name: []const u8, src: []const u8, binding: object.Binding }{
     .{ .name = "answer", .binding = .global, .src =
     \\func answer 1
@@ -40,6 +43,20 @@ const funcs = [_]struct { name: []const u8, src: []const u8, binding: object.Bin
     \\  v4 = cvt.f32.i64 v3
     \\  v5 = mul.f32 v0 v4
     \\  ret v5
+    },
+    .{ .name = "pairs", .binding = .global, .src =
+    \\func pairs 2 -> i64 i64
+    \\e:
+    \\  v2, v3 = call.i64.i64 @divmod2 v0 v1
+    \\  v4 = addr @twice
+    \\  v5 = call *v4 v2
+    \\  ret2 v5 v3
+    },
+    .{ .name = "big", .binding = .global, .src =
+    \\func big 3 sret
+    \\e:
+    \\  v3 = call @fill sret v0 v1 v2 v1 v2 v1 v2 v1 v2 v1
+    \\  ret v0
     },
 };
 
