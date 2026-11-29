@@ -70,7 +70,7 @@ Measure API paths and enabled/disabled library/binary sizes with
 
 ## Why KXBC
 
-The KotlinX AoT pipeline (`newkotlinc`) has no bytecode of its own: it prints LLVM IR text
+The ZKotlin AoT pipeline (`zkotlinc`) has no bytecode of its own: it prints LLVM IR text
 (`<output>.ll`, kept with `--emit-llvm`), runs LLVM `opt`, and links with clang. KXBC is the
 proposed compact hand-off format the AoT side would also emit for code the JIT should run. It
 lives here, next to the assemblers it targets; the ZKotlin emitter is a separate change.
