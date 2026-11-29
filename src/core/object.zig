@@ -186,7 +186,8 @@ pub const Module = struct {
                 _ = try @import("../x86_64/compiler.zig").compile(gpa, f, &cb, .{});
             } else return error.UnsupportedTarget,
             .aarch64 => if (comptime opts.aarch64) {
-                _ = try @import("../aarch64/compiler.zig").compile(gpa, f, &cb, .{});
+                // Apple's AAPCS64 variant for Mach-O (`abi.Conv.apple_arm64`).
+                _ = try @import("../aarch64/compiler.zig").compile(gpa, f, &cb, .{ .apple = m.target.format == .macho });
             } else return error.UnsupportedTarget,
         }
         const syms = try gpa.alloc(u32, f.symbols.items.len);

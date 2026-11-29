@@ -410,6 +410,10 @@ pub fn mapUses(op: *ir.Op, a: std.mem.Allocator, map: []const ir.VReg) std.mem.A
             x.else_args = try mapSlice(a, x.else_args, map);
         },
         .ret => |*x| x.* = map[x.*],
+        .ret2 => |*x| {
+            x.a = map[x.a];
+            x.b = map[x.b];
+        },
     }
 }
 

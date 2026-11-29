@@ -67,6 +67,8 @@ test {
     _ = @import("core/ir.zig");
     _ = @import("core/object.zig");
     _ = @import("object_tests.zig");
+    _ = @import("core/abi.zig");
+    _ = @import("abi_tests.zig");
     _ = @import("core/opt/opt.zig");
     _ = @import("opt_tests.zig");
     _ = @import("rev_codegen_tests.zig");

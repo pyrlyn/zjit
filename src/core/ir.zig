@@ -45,6 +45,16 @@
 //!   vD = addr @<symbol> [<addend>]                 address of a symbol (through the GOT)
 //!   vD = addr.direct @<symbol> [<addend>]          same, PC-relative (symbol in the same image)
 //!   vD = call[.<type>] @<symbol> vA ...            direct call of a symbol, typed result
+//!   vD = call[.<type>] *vC vA ...                  indirect call of the address in vC
+//!   vD, vE = call.<type>.<type> <target> vA ...    two-register result (GP and FP results
+//!                                                  counted apart: x0/x1 or d0/d1, rax/rdx or
+//!                                                  xmm0/xmm1), as a C struct of two scalars
+//!   vD = call <target> sret vP vA ...              vP is the indirect-result address
+//!                                                  (AArch64 x8, x86-64 the first argument)
+//!   ret2 vA vB                                     returns a pair (`-> <type> <type>`)
+//!   func <name> <params> [...] [-> ...] sret       v0 is the indirect-result address
+//! Typed calls and signatures pass arguments that do not fit the argument registers on the
+//! stack (C rules: 8-byte slots; Apple AArch64 packs f32 into 4 bytes).
 //!   vD = load.<u8|s8|u16|s16|u32|s32> vA <disp>    narrow loads, zero- or sign-extended to i64
 //!   store.<i8|i16|i32> vA <disp> vB                narrow stores (the low bits of vB)
 const std = @import("std");
@@ -128,6 +138,8 @@ pub const max_slot_bytes = 1 << 24;
 pub const Symbol = struct { name: []const u8, direct: bool = false };
 /// "No symbol" in `call.sym`: the call goes to the absolute address `addr`.
 pub const no_sym = std.math.maxInt(u32);
+/// "No vreg" in `call.dst2`: a single result.
+pub const no_vreg = std.math.maxInt(VReg);
 pub const CondCode = enum { eq, ne, lt, le, gt, ge, ult, ule, ugt, uge };
 
 pub const Op = union(enum) {
@@ -145,9 +157,31 @@ pub const Op = union(enum) {
     splat: struct { ty: Type, dst: VReg, src: VReg },
     extract: struct { ty: Type, dst: VReg, src: VReg, lane: u8 },
     /// `sym` (an index into `Func.symbols`) or the absolute address `addr` when `sym` is
-    /// `no_sym`. The result has type `ret_ty` (i64, f32 or f64); float arguments (by the
-    /// type of their vreg) go in FP argument registers.
-    call: struct { dst: VReg, addr: usize, args: []const VReg, sym: u32 = no_sym, ret_ty: Type = .i64 },
+    /// `no_sym`; with `indirect`, `args[0]` holds the address instead (and is not an
+    /// argument). The result has type `ret_ty` (i64, f32 or f64); float arguments (by the
+    /// type of their vreg) go in FP argument registers. `dst2` (of `ret2_ty`) receives a
+    /// second result register; with `sret` the first argument (after an indirect callee) is
+    /// the indirect-result address (`Abi` in the compilers places it).
+    call: struct {
+        dst: VReg,
+        addr: usize,
+        args: []const VReg,
+        sym: u32 = no_sym,
+        ret_ty: Type = .i64,
+        indirect: bool = false,
+        sret: bool = false,
+        ret2_ty: Type = .i64,
+        dst2: VReg = no_vreg,
+
+        /// The arguments proper: `args` without an indirect callee.
+        pub fn params(c: @This()) []const VReg {
+            return c.args[@intFromBool(c.indirect)..];
+        }
+        /// Uses the object-code extensions (indirect callee, pair result, indirect result).
+        pub fn extended(c: @This()) bool {
+            return c.indirect or c.sret or c.dst2 != no_vreg;
+        }
+    },
     /// Address of frame slot `index` (`Func.slots`).
     slot: struct { dst: VReg, index: u32 },
     /// Address of symbol `sym` (`Func.symbols`) plus `addend`.
@@ -159,10 +193,12 @@ pub const Op = union(enum) {
     /// `cbr` with block arguments on each edge.
     cbra: struct { cond: CondCode, a: VReg, b: VReg, then: u32, @"else": u32, then_args: []const VReg, else_args: []const VReg },
     ret: VReg,
+    /// Returns a pair (`Func.ret2_ty`): `a` and `b` in the result registers of their classes.
+    ret2: struct { a: VReg, b: VReg },
 
     pub fn isTerminator(o: Op) bool {
         return switch (o) {
-            .br, .cbr, .bra, .cbra, .ret => true,
+            .br, .cbr, .bra, .cbra, .ret, .ret2 => true,
             else => false,
         };
     }
@@ -177,7 +213,7 @@ pub const Op = union(enum) {
         return switch (o) {
             .@"const", .br, .fconst, .slot, .addr => 0,
             .copy, .load, .cvt, .splat, .extract, .ret => 1,
-            .arith, .typed, .fcmp, .store, .cbr => 2,
+            .arith, .typed, .fcmp, .store, .cbr, .ret2 => 2,
             .call => |x| x.args.len,
             .bra => |x| x.args.len,
             .cbra => |x| 2 + x.then_args.len + x.else_args.len,
@@ -244,6 +280,11 @@ pub const Op = union(enum) {
             .ret => |v| blk: {
                 buf[0] = v;
                 break :blk buf[0..1];
+            },
+            .ret2 => |x| blk: {
+                buf[0] = x.a;
+                buf[1] = x.b;
+                break :blk buf[0..2];
             },
         };
     }
@@ -326,7 +367,7 @@ pub const shapes = blk: {
         }
         const tag = @field(std.meta.Tag(Op), name_);
         sh.plain = !sh.list and switch (tag) {
-            .br, .cbr, .bra, .cbra, .ret => false,
+            .br, .cbr, .bra, .cbra, .ret, .ret2 => false,
             else => true,
         };
         if (sh.plain) {
@@ -371,6 +412,10 @@ pub const Func = struct {
     /// Types of the parameters (empty: all i64) and of the result (`ret`).
     param_types: []const Type = &.{},
     ret_ty: Type = .i64,
+    /// Second result type: the function returns pairs (`ret2`).
+    ret2_ty: ?Type = null,
+    /// Parameter v0 is the indirect-result address (AArch64: it arrives in x8).
+    sret_param: bool = false,
     /// Frame slots (`slot`) and symbols (`addr`, `call @sym`).
     slots: std.ArrayList(Slot) = .empty,
     symbols: std.ArrayList(Symbol) = .empty,
@@ -411,12 +456,14 @@ pub const Func = struct {
     /// True if `f` uses an op or a signature that only object code supports (header comment).
     pub fn needsObject(f: *const Func) bool {
         if (f.ret_ty != .i64 or f.slots.items.len != 0 or f.symbols.items.len != 0) return true;
+        if (f.ret2_ty != null or f.sret_param) return true;
         for (f.param_types) |pt| if (pt != .i64) return true;
         for (f.blocks.items) |b| for (b.ops.items) |o| switch (o) {
             .slot, .addr => return true,
-            .call => |x| if (x.sym != no_sym or x.ret_ty != .i64) return true,
+            .call => |x| if (x.sym != no_sym or x.ret_ty != .i64 or x.extended()) return true,
             .load => |x| if (x.width != .w64) return true,
             .store => |x| if (x.width != .w64) return true,
+            .ret2 => return true,
             else => {},
         };
         return false;
@@ -447,6 +494,7 @@ pub const Func = struct {
         if (op.def()) |d| if (d == std.math.maxInt(VReg)) return error.BadVReg;
         try f.blocks.items[block].ops.append(f.alloc(), op);
         if (op.def()) |d| f.num_vregs = @max(f.num_vregs, d + 1);
+        if (op == .call and op.call.dst2 != no_vreg) f.num_vregs = @max(f.num_vregs, op.call.dst2 + 1);
         f.num_vregs = @max(f.num_vregs, hi);
     }
 
@@ -467,7 +515,7 @@ pub const Func = struct {
                     continue;
                 }
                 switch (o.*) {
-                    inline .call, .br, .cbr, .bra, .cbra, .ret => |x, tag| try f.checkSpecial(tag, x, oi == ops.len - 1),
+                    inline .call, .br, .cbr, .bra, .cbra, .ret, .ret2 => |x, tag| try f.checkSpecial(tag, x, oi == ops.len - 1),
                     else => unreachable,
                 }
             }
@@ -490,6 +538,9 @@ pub const Func = struct {
             .call => {
                 if (x.args.len > max_args) return error.TooManyArgs;
                 if (!all(x.args, n) or x.dst >= n) return error.BadVReg;
+                if (x.dst2 != no_vreg and (x.dst2 >= n or x.dst2 == x.dst)) return error.BadVReg;
+                // The callee address and the indirect-result address are operands.
+                if (x.args.len < @as(usize, @intFromBool(x.indirect)) + @intFromBool(x.sret)) return error.ArgCountMismatch;
             },
             .br => {
                 if (x >= fb.len) return error.BadBlock;
@@ -513,7 +564,14 @@ pub const Func = struct {
                     x.else_args.len != fb[x.@"else"].params.len) return error.ArgCountMismatch;
                 if (x.a >= n or x.b >= n or !all(x.then_args, n) or !all(x.else_args, n)) return error.BadVReg;
             },
-            .ret => if (x >= n) return error.BadVReg,
+            .ret => {
+                if (x >= n) return error.BadVReg;
+                if (f.ret2_ty != null) return error.ArgCountMismatch;
+            },
+            .ret2 => {
+                if (x.a >= n or x.b >= n) return error.BadVReg;
+                if (f.ret2_ty == null) return error.ArgCountMismatch;
+            },
             else => comptime unreachable,
         }
     }
@@ -524,6 +582,7 @@ pub const Func = struct {
         for (f.blocks.items) |b| for (b.params) |p| if (p >= n) return error.BadVReg;
         if (f.params > n and f.params > 0) return error.BadVReg;
         if (f.param_types.len != 0 and f.param_types.len != f.params) return error.ArgCountMismatch;
+        if (f.sret_param and (f.params == 0 or f.paramType(0) != .i64)) return error.ArgCountMismatch;
         var total: u64 = 0;
         for (f.slots.items) |s| {
             if (s.@"align" == 0 or s.@"align" > max_slot_align or !std.math.isPowerOfTwo(s.@"align")) return error.BadSlot;
@@ -768,12 +827,16 @@ pub const Func = struct {
                 .call => |x| {
                     if (V) try f.checkSpecial(.call, x, oi == last);
                     if (T) {
-                        if (x.ret_ty.isVector()) return error.TypeMismatch;
+                        if (x.ret_ty.isVector() or x.ret2_ty.isVector()) return error.TypeMismatch;
                         _ = try set(ty, x.dst, x.ret_ty);
+                        if (x.dst2 != no_vreg) _ = try set(ty, x.dst2, x.ret2_ty);
                         // Untyped calls (absolute address, i64 result, in a function without a
                         // typed signature) keep i64 arguments; the others take scalars of any
-                        // class (checked after inference).
-                        if (x.sym == no_sym and x.ret_ty == .i64 and f.param_types.len == 0) for (x.args) |arg| try C.is(ty, required, arg, .i64);
+                        // class (checked after inference). Callee and indirect-result
+                        // addresses are i64.
+                        if (x.sym == no_sym and x.ret_ty == .i64 and f.param_types.len == 0 and !x.extended()) for (x.args) |arg| try C.is(ty, required, arg, .i64);
+                        if (x.indirect) try C.is(ty, required, x.args[0], .i64);
+                        if (x.sret) try C.is(ty, required, x.params()[0], .i64);
                     }
                 },
                 inline .slot, .addr => |x| {
@@ -803,6 +866,13 @@ pub const Func = struct {
                 .ret => |v| {
                     if (V) try f.checkSpecial(.ret, v, oi == last);
                     if (T) try C.is(ty, required, v, f.ret_ty);
+                },
+                .ret2 => |x| {
+                    if (V) try f.checkSpecial(.ret2, x, oi == last);
+                    if (T) {
+                        try C.is(ty, required, x.a, f.ret_ty);
+                        try C.is(ty, required, x.b, f.ret2_ty orelse Type.i64);
+                    }
                 },
             };
         }
@@ -841,7 +911,7 @@ pub const Func = struct {
             if (need) |want| if (out[i] != want) return error.TypeMismatch;
         }
         for (f.param_types) |pt| if (pt.isVector()) return error.TypeMismatch;
-        if (f.ret_ty.isVector()) return error.TypeMismatch;
+        if (f.ret_ty.isVector() or (f.ret2_ty orelse Type.i64).isVector()) return error.TypeMismatch;
         for (f.blocks.items) |b| for (b.ops.items) |o| switch (o) {
             .call => |x| for (x.args) |arg| if (out[arg].isVector()) return error.TypeMismatch,
             else => {},
@@ -877,6 +947,12 @@ pub const Func = struct {
         g.name = try g.alloc().dupe(u8, f.name);
         g.params = f.params;
         g.num_vregs = f.num_vregs;
+        g.param_types = try g.alloc().dupe(Type, f.param_types);
+        g.ret_ty = f.ret_ty;
+        g.ret2_ty = f.ret2_ty;
+        g.sret_param = f.sret_param;
+        try g.slots.appendSlice(g.alloc(), f.slots.items);
+        for (f.symbols.items) |s| try g.symbols.append(g.alloc(), .{ .name = try g.alloc().dupe(u8, s.name), .direct = s.direct });
         for (f.blocks.items) |b| _ = try g.addBlock(b.name);
         const Edge = struct {
             fn copies(h: *Func, blk: u32, params: []const VReg, args: []const VReg) !void {
@@ -929,7 +1005,10 @@ pub const Func = struct {
         // (A function built without a name still prints as text that parses.)
         try out.print(gpa, "func {s} {d}", .{ if (f.name.len == 0) "_" else f.name, f.params });
         for (f.param_types) |pt| try out.print(gpa, " {s}", .{@tagName(pt)});
-        if (f.ret_ty != .i64) try out.print(gpa, " -> {s}", .{@tagName(f.ret_ty)});
+        if (f.ret2_ty) |r2| {
+            try out.print(gpa, " -> {s} {s}", .{ @tagName(f.ret_ty), @tagName(r2) });
+        } else if (f.ret_ty != .i64) try out.print(gpa, " -> {s}", .{@tagName(f.ret_ty)});
+        if (f.sret_param) try out.appendSlice(gpa, " sret");
         try out.append(gpa, '\n');
         for (f.slots.items) |s| try out.print(gpa, "slot {d} {d}\n", .{ s.size, s.@"align" });
         for (f.blocks.items) |b| {
@@ -973,13 +1052,20 @@ pub const Func = struct {
                     .splat => |x| try out.print(gpa, "v{d} = splat.{s} v{d}", .{ x.dst, @tagName(x.ty), x.src }),
                     .extract => |x| try out.print(gpa, "v{d} = extract.{s} v{d} {d}", .{ x.dst, @tagName(x.ty), x.src, x.lane }),
                     .call => |x| {
-                        try out.print(gpa, "v{d} = call{s} ", .{ x.dst, tySuffix(x.ret_ty) });
-                        if (x.sym == no_sym) try out.print(gpa, "0x{x}", .{x.addr}) else try out.print(gpa, "@{s}", .{f.symName(x.sym).name});
-                        for (x.args) |a| try out.print(gpa, " v{d}", .{a});
+                        if (x.dst2 != no_vreg)
+                            try out.print(gpa, "v{d}, v{d} = call.{s}.{s} ", .{ x.dst, x.dst2, @tagName(x.ret_ty), @tagName(x.ret2_ty) })
+                        else
+                            try out.print(gpa, "v{d} = call{s} ", .{ x.dst, tySuffix(x.ret_ty) });
+                        if (x.indirect)
+                            try out.print(gpa, "*v{d}", .{x.args[0]})
+                        else if (x.sym == no_sym) try out.print(gpa, "0x{x}", .{x.addr}) else try out.print(gpa, "@{s}", .{f.symName(x.sym).name});
+                        if (x.sret) try out.appendSlice(gpa, " sret");
+                        for (x.params()) |a| try out.print(gpa, " v{d}", .{a});
                     },
                     .br => |tg| try out.print(gpa, "br {s}", .{f.blockName(tg)}),
                     .cbr => |x| try out.print(gpa, "cbr {s} v{d} v{d} {s} {s}", .{ @tagName(x.cond), x.a, x.b, f.blockName(x.then), f.blockName(x.@"else") }),
                     .ret => |v| try out.print(gpa, "ret v{d}", .{v}),
+                    .ret2 => |x| try out.print(gpa, "ret2 v{d} v{d}", .{ x.a, x.b }),
                     .bra => |x| {
                         try out.print(gpa, "br {s}", .{f.blockName(x.target)});
                         for (x.args) |a| try out.print(gpa, " v{d}", .{a});
@@ -1035,6 +1121,32 @@ fn tySuffix(t_: Type) []const u8 {
         .i64 => "",
         inline else => |tt| "." ++ @tagName(tt),
     };
+}
+
+/// `call[.<type>[.<type>]] <@sym|addr|*vC> [sret] vA ...` (header comment); `dst2` is the
+/// second result vreg of `vD, vE = ...` or `no_vreg`.
+fn parseCall(f: *Func, dst: VReg, dst2: VReg, sfx: []const u8, it: anytype) ParseError!Op {
+    var c: @FieldType(Op, "call") = .{ .dst = dst, .addr = 0, .args = &.{}, .dst2 = dst2 };
+    const r1, const r2 = splitMn(sfx);
+    if (r1.len != 0) c.ret_ty = try parseType(r1);
+    if (r2.len != 0) c.ret2_ty = try parseType(r2);
+    // A pair result names both types; a single one at most one.
+    if ((dst2 != no_vreg) != (r2.len != 0)) return error.Syntax;
+    const tok = it.next() orelse return error.Syntax;
+    var args: std.ArrayList(VReg) = .empty;
+    if (tok.len != 0 and tok[0] == '@') {
+        c.sym = try f.symbol(tok[1..], false);
+    } else if (tok.len != 0 and tok[0] == '*') {
+        c.indirect = true;
+        try args.append(f.alloc(), try parseVReg(tok[1..]));
+    } else c.addr = try parseInt(usize, tok);
+    if (it.peek()) |nx| if (std.mem.eql(u8, nx, "sret")) {
+        c.sret = true;
+        _ = it.next();
+    };
+    while (it.next()) |a| try args.append(f.alloc(), try parseVReg(a));
+    c.args = args.items;
+    return .{ .call = c };
 }
 
 /// `mn.suffix` -> (mn, suffix) (suffix empty when there is no '.').
@@ -1117,16 +1229,24 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             if (f.params > max_text_vregs) return error.Overflow;
             f.num_vregs = @max(f.num_vregs, f.params);
             var pts: std.ArrayList(Type) = .empty;
+            var arrow = false;
             while (it.next()) |tok| {
-                if (std.mem.eql(u8, tok, "->")) {
+                if (std.mem.eql(u8, tok, "sret")) {
+                    f.sret_param = true;
+                } else if (std.mem.eql(u8, tok, "->")) {
+                    if (arrow) return error.Syntax;
+                    arrow = true;
                     f.ret_ty = try parseType(it.next() orelse return error.Syntax);
-                    break;
-                }
-                try pts.append(f.alloc(), try parseType(tok));
+                    if (it.peek()) |nx| if (!std.mem.eql(u8, nx, "sret")) {
+                        f.ret2_ty = try parseType(nx);
+                        _ = it.next();
+                    };
+                } else if (arrow or f.sret_param) {
+                    return error.Syntax;
+                } else try pts.append(f.alloc(), try parseType(tok));
             }
             if (pts.items.len != 0 and pts.items.len != f.params) return error.Syntax;
             f.param_types = pts.items;
-            if (it.next() != null) return error.Syntax;
             continue;
         }
         if (std.mem.eql(u8, first, "slot") and cur == null) {
@@ -1158,6 +1278,10 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             break :blk2 .{ .cbra = .{ .cond = c, .a = a, .b = b, .then = th, .@"else" = el, .then_args = ta.items, .else_args = ea.items } };
         } else if (std.mem.eql(u8, first, "ret"))
             .{ .ret = try parseVReg(it.next()) }
+        else if (std.mem.eql(u8, first, "ret2")) blk2: {
+            const a = try parseVReg(it.next());
+            break :blk2 .{ .ret2 = .{ .a = a, .b = try parseVReg(it.next()) } };
+        }
         else if (std.mem.eql(u8, splitMn(first)[0], "store")) blk2: {
             const sfx = splitMn(first)[1];
             const width: Width = parseStoreWidth(sfx) orelse .w64;
@@ -1167,9 +1291,18 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             break :blk2 .{ .store = .{ .base = base, .disp = disp, .src = try parseVReg(it.next()), .ty = sty, .width = width } };
         } else blk2: {
             const dst = try parseVReg(first);
-            if (!std.mem.eql(u8, it.next() orelse "", "=")) return error.Syntax;
+            var dst2: VReg = no_vreg;
+            var eq = it.next() orelse return error.Syntax;
+            if (!std.mem.eql(u8, eq, "=")) {
+                // `vD, vE = call...` (the tokenizer drops the comma).
+                dst2 = try parseVReg(eq);
+                eq = it.next() orelse return error.Syntax;
+                if (!std.mem.eql(u8, eq, "=")) return error.Syntax;
+            }
             const full = it.next() orelse return error.Syntax;
             const mn, const sfx = splitMn(full);
+            if (std.mem.eql(u8, mn, "call")) break :blk2 try parseCall(&f, dst, dst2, sfx, &it);
+            if (dst2 != no_vreg) return error.Syntax;
             if (sfx.len != 0) {
                 if (std.mem.eql(u8, mn, "load")) {
                     const base = try parseVReg(it.next());
@@ -1182,13 +1315,6 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
                     const name = try parseSym(it.next());
                     const addend = if (it.next()) |tok| try parseInt(i32, tok) else 0;
                     break :blk2 .{ .addr = .{ .dst = dst, .sym = try f.symbol(name, true), .addend = addend } };
-                }
-                if (std.mem.eql(u8, mn, "call")) {
-                    const rty = try parseType(sfx);
-                    const name = try parseSym(it.next());
-                    var args: std.ArrayList(VReg) = .empty;
-                    while (it.next()) |a| try args.append(f.alloc(), try parseVReg(a));
-                    break :blk2 .{ .call = .{ .dst = dst, .addr = 0, .args = args.items, .sym = try f.symbol(name, false), .ret_ty = rty } };
                 }
                 if (std.mem.eql(u8, mn, "fconst")) {
                     const fty = try parseType(sfx);
@@ -1230,13 +1356,6 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             if (std.mem.eql(u8, mn, "load")) {
                 const base = try parseVReg(it.next());
                 break :blk2 .{ .load = .{ .dst = dst, .base = base, .disp = try parseInt(i32, it.next()) } };
-            }
-            if (std.mem.eql(u8, mn, "call")) {
-                const tok = it.next() orelse return error.Syntax;
-                var args: std.ArrayList(VReg) = .empty;
-                while (it.next()) |a| try args.append(f.alloc(), try parseVReg(a));
-                if (tok.len != 0 and tok[0] == '@') break :blk2 .{ .call = .{ .dst = dst, .addr = 0, .args = args.items, .sym = try f.symbol(tok[1..], false) } };
-                break :blk2 .{ .call = .{ .dst = dst, .addr = try parseInt(usize, tok), .args = args.items } };
             }
             if (std.mem.eql(u8, mn, "slot")) break :blk2 .{ .slot = .{ .dst = dst, .index = try parseInt(u32, it.next()) } };
             if (std.mem.eql(u8, mn, "addr")) {
@@ -1303,7 +1422,7 @@ pub fn interpretWithAllocator(gpa: std.mem.Allocator, f: *const Func, args: []co
                 // Symbols are resolved by a linker: object code only.
                 .addr => return error.Unsupported,
                 .call => |x| {
-                    if (x.sym != no_sym or x.ret_ty != .i64) return error.Unsupported;
+                    if (x.sym != no_sym or x.ret_ty != .i64 or x.extended()) return error.Unsupported;
                     // Up to `max_args` (what `verify` accepts); unused trailing args are 0.
                     const F = fn (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) callconv(.c) i64;
                     var a: std.meta.ArgsTuple(F) = undefined;
@@ -1343,6 +1462,7 @@ pub fn interpretWithAllocator(gpa: std.mem.Allocator, f: *const Func, args: []co
                     break;
                 },
                 .ret => |v| return toI(regs[v]),
+                .ret2 => return error.Unsupported,
             }
         }
     }
@@ -1755,6 +1875,7 @@ test "ir: op shapes match the ops, table-driven verify equals the op walk" {
         .{ .bra = .{ .target = 0, .args = &args } },
         .{ .cbra = .{ .cond = .eq, .a = 1, .b = 2, .then = 0, .@"else" = 0, .then_args = &args, .else_args = &args } },
         .{ .ret = 1 },
+        .{ .ret2 = .{ .a = 1, .b = 2 } },
     };
     try t.expectEqual(shapes.len, samples.len);
     for (&samples, 0..) |*o, i| {

@@ -140,6 +140,7 @@ pub fn interpretChecked(gpa: std.mem.Allocator, f: *const ir.Func, args: []const
                     break;
                 },
                 .ret => |v| return ir.toI(regs[v]),
+                .ret2 => unreachable, // test programs return one value
             }
         }
     }
