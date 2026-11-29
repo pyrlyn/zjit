@@ -27,6 +27,9 @@
 //!   that may be out of the ±1 MiB range go over an unconditional `b`.
 //! - parameters and call arguments past x7 use 8-byte stack slots (up to `ir.max_args`);
 //!   incoming ones are read at [x29 + 16 + 8i] (or [sp + 8i] without a frame).
+//! - Unwinding (`Options.unwind`): the frame layout and every call instruction with its
+//!   landing pad are reported (`core/unwind.zig`); a landing pad moves the exception object
+//!   from x0 (sp is the same as at the call: it never moves in the body).
 const std = @import("std");
 const a64 = @import("assembler.zig");
 const imm = @import("a64.zig");
@@ -34,6 +37,7 @@ const ir = @import("../core/ir.zig");
 const ra = @import("../core/regalloc.zig");
 const rc = @import("../core/reg_classes.zig");
 const abi = @import("../core/abi.zig");
+const unwind = @import("../core/unwind.zig");
 const CodeBuffer = @import("../core/code_buffer.zig").CodeBuffer;
 const RelocKind = @import("../core/code_buffer.zig").RelocKind;
 const X = a64.X;
@@ -74,6 +78,11 @@ pub const Options = struct {
     /// Apple's AAPCS64 variant (stack arguments packed by size, `abi.Conv.apple_arm64`):
     /// the host's by default, the object format's for object files.
     apple: bool = @import("builtin").os.tag.isDarwin(),
+    /// Reports the frame and the call sites (object files; needs a code buffer).
+    unwind: ?*unwind.Info = null,
+    /// Saves callee-saved registers as whole pairs (x20, x19), (x22, x21), ... right below
+    /// the frame record: the layout of the Mach-O compact unwind encoding.
+    canonical_pairs: bool = false,
 };
 
 pub const Stats = struct { spills: u32 = 0, slots: u32 = 0 };
@@ -653,7 +662,7 @@ inline fn analyze(o: *const ir.Op, an: *Analysis, ctx: anytype) ra.Error!u8 {
                 c.set(x.dst2, null);
             }
         },
-        inline .slot, .addr => |x| {
+        inline .slot, .addr, .landingpad => |x| {
             try ctx.defAs(x.dst, false);
             c.set(x.dst, null);
         },
@@ -719,7 +728,7 @@ inline fn forUses(o: *const ir.Op, ctx: anytype) void {
             ctx.use(x.b);
         },
         .call => |x| for (x.args) |v| ctx.use(v),
-        .@"const", .fconst, .br, .slot, .addr => {},
+        .@"const", .fconst, .br, .slot, .addr, .landingpad => {},
         .bra, .cbra => unreachable, // removed by lowerBlockParams
     }
 }
@@ -864,7 +873,7 @@ fn Source(comptime class: ?rc.Class) type {
                 // Uses selected by `m`, then the definition; pure definitions of unneeded
                 // vregs (emitted as nothing) report neither.
                 switch (o.*) {
-                    .br, .@"const", .arith, .cbr, .slot, .addr => {},
+                    .br, .@"const", .arith, .cbr, .slot, .addr, .landingpad => {},
                     .call => |x| {
                         for (x.args) |v| if (rc.classOf(types[v]) == .fp) try collector.use(v);
                         if (x.ret_ty != .i64 and needs[x.dst]) try collector.def(x.dst);
@@ -1333,6 +1342,22 @@ fn paramPlaces(cv: abi.Conv, f: *const ir.Func, places: []abi.Place) void {
     _ = abi.place(cv, tys[first..f.params], places[first..]);
 }
 
+const insn_bytes = 4;
+const reg_bytes = 8;
+const pair_bytes = 16;
+
+/// Reports call `x` at code offsets `[start, end)` (its pad as a block index, until the
+/// labels are bound).
+fn callSite(gpa: std.mem.Allocator, u: *unwind.Info, f: *const ir.Func, x: anytype, start: usize, end: usize) !void {
+    const pad = x.unwind;
+    try u.calls.append(gpa, .{
+        .start = @intCast(start),
+        .end = @intCast(end),
+        .pad = if (pad == ir.no_block) unwind.no_pad else pad,
+        .catch_all = pad != ir.no_block and f.blocks.items[pad].ops.items[0].landingpad.catch_all,
+    });
+}
+
 /// Words of an `abi.Place`d call or `ret2` beyond the 12 per argument of an untyped call
 /// (code size bounds for branch ranges): a spilled stack argument or a far slot load.
 const typed_call_words = 16;
@@ -1442,7 +1467,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                     if (live == 0) break :count;
                 }
                 const d = switch (o.*) {
-                    inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract, .slot, .addr => |x| x.dst,
+                    inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract, .slot, .addr, .landingpad => |x| x.dst,
                     .store, .br, .cbr, .bra, .cbra, .ret, .ret2 => continue,
                 };
                 if (an.cs.gen[d] != global) continue;
@@ -1522,7 +1547,17 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
     const used = res.usedRegs();
     var saved_buf: [CC.callee_saved.len]X = undefined;
     var nsaved: usize = 0;
-    for (CC.callee_saved) |r| if (used & bit(r) != 0) {
+    if (opts.canonical_pairs) {
+        var k: usize = 0;
+        while (k < CC.callee_saved.len) : (k += 2) {
+            const lo = CC.callee_saved[k];
+            const hi = CC.callee_saved[k + 1];
+            if (used & (bit(lo) | bit(hi)) == 0) continue;
+            saved_buf[nsaved] = hi;
+            saved_buf[nsaved + 1] = lo;
+            nsaved += 2;
+        }
+    } else for (CC.callee_saved) |r| if (used & bit(r) != 0) {
         saved_buf[nsaved] = r;
         nsaved += 1;
     };
@@ -1556,6 +1591,21 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
     };
 
     // ---- prolog ----
+    const can_track = comptime @hasField(@TypeOf(a), "buf");
+    const uw: ?*unwind.Info = if (can_track) opts.unwind else if (opts.unwind != null) return error.UnsupportedUnwind else null;
+    const fstart: u32 = if (can_track) @intCast(a.buf.offset()) else 0;
+    if (uw) |u| {
+        u.frame = .{ .has_frame = !frameless };
+        // `Assembler.prolog`: stp x29, x30; mov x29, sp; then one store per pair (or last
+        // register) at [x29 - 16 (k + 1)]: the first of pair k at CFA - 32 - 16k.
+        u.frame.record_end = insn_bytes;
+        u.frame.fp_end = 2 * insn_bytes;
+        if (!frameless) for (saved, 0..) |r, i| u.frame.save(.{
+            .reg = @backingInt(r),
+            .cfa_off = @intCast(2 * pair_bytes + pair_bytes * (i / 2) - reg_bytes * (i % 2)),
+            .at = @intCast(insn_bytes * (2 + i / 2 + 1)),
+        });
+    }
     // Up to 4080 bytes `prolog` subtracts the frame itself; a larger one is two `sub sp`
     // (imm12 << 12, then imm12) here, and the epilog resets sp from x29 instead.
     var n: u12 = 0;
@@ -1828,7 +1878,9 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                         }
                     }
                     try e.regMoves(cs, ps, places[0..ps.len], .cheap);
+                    const c0 = if (can_track) a.buf.offset() else 0;
                     if (x.indirect) try e.w(enc.blr(s1)) else try e.callTarget(x);
+                    if (uw) |u| try callSite(backing, u, f, x, c0 - fstart, a.buf.offset() - fstart);
                     // Results: the second one through a scratch register (the first one's
                     // destination may be the second result register).
                     const two = x.dst2 != ir.no_vreg and an.needs[x.dst2];
@@ -1881,9 +1933,16 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                             .none => try e.w(enc.movw(enc.movz, ri, 0, 0)),
                         }
                     }
+                    const c0 = if (can_track) a.buf.offset() else 0;
                     try e.callTarget(x);
+                    if (uw) |u| try callSite(backing, u, f, x, c0 - fstart, a.buf.offset() - fstart);
                     if (an.needs[x.dst]) try e.put(x.dst, 0);
                     cs.set(x.dst, null);
+                },
+                .landingpad => |x| {
+                    // The exception object arrives in x0; nothing else is live (`checkPads`).
+                    cs.set(x.dst, null);
+                    if (an.needs[x.dst]) try e.put(x.dst, 0);
                 },
                 .br => |tg| try e.jump(tg),
                 .cbr => |x| {
@@ -2127,6 +2186,9 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
     }
     try a.bind(labels[nb]);
     if (epilog_used) try Ep.emit(a, frameless, big, saved, n);
+    if (uw) |u| for (u.calls.items) |*c| if (c.pad != unwind.no_pad) {
+        c.pad = a.buf.labelOffset(labels[c.pad]).? - fstart;
+    };
     return .{ .spills = res.spills + if (fres) |r| r.spills else 0, .slots = gslots + fslots };
 }
 

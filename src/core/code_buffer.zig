@@ -48,6 +48,11 @@ pub const RelocKind = enum(u8) {
     a64_got_pageoff12,
     /// A 64-bit absolute address in data (`object.Module` data relocations).
     abs64,
+    /// A 32-bit absolute value in data (ELF: section offsets in debug information).
+    abs32,
+    /// A 32-bit offset from the field itself to the symbol, in data (ELF `.eh_frame`
+    /// pointers, `DW_EH_PE_pcrel | DW_EH_PE_sdata4`).
+    pcrel32,
 };
 
 pub const Reloc = struct {
