@@ -49,13 +49,19 @@ pub const no_pad = std.math.maxInt(u32);
 /// landing pad (a code offset, or `no_pad`: the exception propagates to the caller).
 pub const CallSite = struct { start: u32, end: u32, pad: u32 = no_pad, catch_all: bool = false };
 
-/// What a compiler reports for `Options.unwind`.
+/// A row of the line table: the code from offset `at` comes from line `line` of file `file`
+/// (`ir.Func.files`), from an `ir.Loc`.
+pub const Line = struct { at: u32, file: u32, line: u32 };
+
+/// What a compiler reports for `Options.unwind`: the frame, the calls and the source lines.
 pub const Info = struct {
     frame: Frame = .{},
     calls: std.ArrayList(CallSite) = .empty,
+    lines: std.ArrayList(Line) = .empty,
 
     pub fn deinit(i: *Info, gpa: std.mem.Allocator) void {
         i.calls.deinit(gpa);
+        i.lines.deinit(gpa);
         i.* = undefined;
     }
     /// True if some call has a landing pad.

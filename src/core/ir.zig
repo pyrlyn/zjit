@@ -58,6 +58,8 @@
 //!   vD = landingpad[.catch]                        first op of a landing pad: the exception
 //!                                                  object (`.catch` catches everything,
 //!                                                  without it the pad is a cleanup)
+//!   loc "<file>" <line>                            (in a block) source line of the next op,
+//!                                                  for DWARF line tables (no spaces in <file>)
 //! Landing pads are entered only by unwinding: they are no branch targets, and no vreg is
 //! live into them (values that cross into a pad go through frame slots; `checkPads`).
 //! Typed calls and signatures pass arguments that do not fit the argument registers on the
@@ -145,6 +147,10 @@ pub const max_slot_bytes = 1 << 24;
 pub const Symbol = struct { name: []const u8, direct: bool = false };
 /// "No symbol" in `call.sym`: the call goes to the absolute address `addr`.
 pub const no_sym = std.math.maxInt(u32);
+/// Source position of op `op` of block `block` (and the ops after it until the next `Loc`):
+/// line `line` of file `file` (`Func.files`). `Func.locs` is ordered by (block, op).
+pub const Loc = struct { block: u32, op: u32, file: u32, line: u32 };
+
 /// "No block" in `call.unwind`: exceptions propagate to the caller.
 pub const no_block = std.math.maxInt(u32);
 /// "No vreg" in `call.dst2`: a single result.
@@ -433,6 +439,9 @@ pub const Func = struct {
     sret_param: bool = false,
     /// The personality routine of the landing pads (`Func.symbols` index, or `no_sym`).
     personality: u32 = no_sym,
+    /// Source files and positions (DWARF line tables of object files).
+    files: std.ArrayList([]const u8) = .empty,
+    locs: std.ArrayList(Loc) = .empty,
     /// Frame slots (`slot`) and symbols (`addr`, `call @sym`).
     slots: std.ArrayList(Slot) = .empty,
     symbols: std.ArrayList(Symbol) = .empty,
@@ -470,8 +479,21 @@ pub const Func = struct {
         try f.symbols.append(f.alloc(), .{ .name = try f.alloc().dupe(u8, name), .direct = direct });
         return @intCast(f.symbols.items.len - 1);
     }
+    /// Index of source file `name` in `files` (added on first use).
+    pub fn file(f: *Func, name: []const u8) !u32 {
+        for (f.files.items, 0..) |n, i| if (std.mem.eql(u8, n, name)) return @intCast(i);
+        try f.files.append(f.alloc(), try f.alloc().dupe(u8, name));
+        return @intCast(f.files.items.len - 1);
+    }
+    /// The next op emitted into `block` is at line `line` of file `name`.
+    pub fn addLoc(f: *Func, block: u32, name: []const u8, line: u32) !void {
+        const fi = try f.file(name);
+        try f.locs.append(f.alloc(), .{ .block = block, .op = @intCast(f.blocks.items[block].ops.items.len), .file = fi, .line = line });
+    }
     /// True if `f` uses an op or a signature that only object code supports (header comment).
     pub fn needsObject(f: *const Func) bool {
+        // Source positions name ops: passes that move ops would invalidate them.
+        if (f.locs.items.len != 0) return true;
         if (f.ret_ty != .i64 or f.slots.items.len != 0 or f.symbols.items.len != 0) return true;
         if (f.ret2_ty != null or f.sret_param or f.personality != no_sym) return true;
         for (f.param_types) |pt| if (pt != .i64) return true;
@@ -515,7 +537,7 @@ pub const Func = struct {
         f.num_vregs = @max(f.num_vregs, hi);
     }
 
-    pub const VerifyError = error{ EmptyFunction, MissingTerminator, TerminatorNotLast, BadBlock, BadVReg, TooManyArgs, ArgCountMismatch, MultipleDefs, BadSlot, BadSymbol, BadWidth, BadPad };
+    pub const VerifyError = error{ EmptyFunction, MissingTerminator, TerminatorNotLast, BadBlock, BadVReg, TooManyArgs, ArgCountMismatch, MultipleDefs, BadSlot, BadSymbol, BadWidth, BadPad, BadLoc };
     /// Structural checks: every block ends with exactly one terminator, branch targets exist,
     /// vregs are in range, calls carry at most `max_args` and edges `max_edge_args` arguments.
     pub fn verify(f: *const Func) VerifyError!void {
@@ -611,6 +633,12 @@ pub const Func = struct {
         const nsym = f.symbols.items.len;
         if (f.personality != no_sym and f.personality >= nsym) return error.BadSymbol;
         const fb = f.blocks.items;
+        var prev: ?Loc = null;
+        for (f.locs.items) |l| {
+            if (l.block >= fb.len or l.op >= fb[l.block].ops.items.len or l.file >= f.files.items.len) return error.BadLoc;
+            if (prev) |p| if (l.block < p.block or (l.block == p.block and l.op < p.op)) return error.BadLoc;
+            prev = l;
+        }
         for (fb, 0..) |b, bi| for (b.ops.items, 0..) |o, oi| switch (o) {
             .slot => |x| if (x.index >= ns) return error.BadSlot,
             .addr => |x| if (x.sym >= nsym) return error.BadSymbol,
@@ -1061,6 +1089,7 @@ pub const Func = struct {
         g.ret2_ty = f.ret2_ty;
         g.sret_param = f.sret_param;
         g.personality = f.personality;
+        for (f.files.items) |n| try g.files.append(g.alloc(), try g.alloc().dupe(u8, n));
         try g.slots.appendSlice(g.alloc(), f.slots.items);
         for (f.symbols.items) |s| try g.symbols.append(g.alloc(), .{ .name = try g.alloc().dupe(u8, s.name), .direct = s.direct });
         for (f.blocks.items) |b| _ = try g.addBlock(b.name);
@@ -1081,22 +1110,37 @@ pub const Func = struct {
                 return e;
             }
         };
+        var li: usize = 0;
         for (f.blocks.items, 0..) |b, bi| {
             const blk: u32 = @intCast(bi);
-            for (b.ops.items) |o| switch (o) {
+            for (b.ops.items, 0..) |o, oi| {
+                // Positions move with their ops (edge copies go before a terminator).
+                while (li < f.locs.items.len and f.locs.items[li].block == blk and f.locs.items[li].op == oi) : (li += 1) {
+                    var l = f.locs.items[li];
+                    l.op = @intCast(g.blocks.items[blk].ops.items.len);
+                    try g.locs.append(g.alloc(), l);
+                }
+                try lowerOp(&g, f, blk, o, Edge);
+            }
+        }
+        return g;
+    }
+
+    fn lowerOp(g: *Func, f: *const Func, blk: u32, o: Op, comptime Edge: type) !void {
+        {
+            switch (o) {
                 .bra => |x| {
-                    try Edge.copies(&g, blk, f.blocks.items[x.target].params, x.args);
+                    try Edge.copies(g, blk, f.blocks.items[x.target].params, x.args);
                     try g.emit(blk, .{ .br = x.target });
                 },
                 .cbra => |x| {
-                    const th = try Edge.split(&g, f, x.then, x.then_args);
-                    const el = try Edge.split(&g, f, x.@"else", x.else_args);
+                    const th = try Edge.split(g, f, x.then, x.then_args);
+                    const el = try Edge.split(g, f, x.@"else", x.else_args);
                     try g.emit(blk, .{ .cbr = .{ .cond = x.cond, .a = x.a, .b = x.b, .then = th, .@"else" = el } });
                 },
                 else => try g.emit(blk, o),
-            };
+            }
         }
-        return g;
     }
 
     /// Name of block `i` (a placeholder for an index out of range, so that a function that
@@ -1122,7 +1166,7 @@ pub const Func = struct {
         try out.append(gpa, '\n');
         for (f.slots.items) |s| try out.print(gpa, "slot {d} {d}\n", .{ s.size, s.@"align" });
         if (f.personality != no_sym) try out.print(gpa, "personality @{s}\n", .{f.symName(f.personality).name});
-        for (f.blocks.items) |b| {
+        for (f.blocks.items, 0..) |b, bi| {
             try out.appendSlice(gpa, b.name);
             if (b.params.len != 0) {
                 try out.append(gpa, '(');
@@ -1130,7 +1174,10 @@ pub const Func = struct {
                 try out.append(gpa, ')');
             }
             try out.appendSlice(gpa, ":\n");
-            for (b.ops.items) |o| {
+            for (b.ops.items, 0..) |o, oi| {
+                for (f.locs.items) |l| if (l.block == bi and l.op == oi) {
+                    try out.print(gpa, "  loc \"{s}\" {d}\n", .{ f.files.items[l.file], l.line });
+                };
                 try out.appendSlice(gpa, "  ");
                 switch (o) {
                     .@"const" => |x| try out.print(gpa, "v{d} = const {d}", .{ x.dst, x.imm }),
@@ -1380,6 +1427,14 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             continue;
         }
         const blk = cur orelse return error.Syntax;
+        if (std.mem.eql(u8, first, "loc")) {
+            const q = it.next() orelse return error.Syntax;
+            if (q.len < 2 or q[0] != '"' or q[q.len - 1] != '"') return error.Syntax;
+            const ln = try parseInt(u32, it.next());
+            if (it.next() != null) return error.Syntax;
+            try f.addLoc(blk, q[1 .. q.len - 1], ln);
+            continue;
+        }
         const label = struct {
             fn get(n: *const std.StringHashMapUnmanaged(u32), tok: ?[]const u8) ParseError!u32 {
                 return n.get(tok orelse return error.Syntax) orelse error.UnknownLabel;
