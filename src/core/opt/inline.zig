@@ -102,6 +102,10 @@ pub fn run(c: *opt.Ctx) opt.Error!bool {
 /// Callee facts for inlining, or null if `g` is not valid IR (such a callee is not inlined).
 fn analyze(gpa: std.mem.Allocator, g: *const ir.Func) std.mem.Allocator.Error!?Callee {
     g.verify() catch return null;
+    // A pair or an indirect result has no single value to copy at the call site, and the
+    // passes do not optimize object-code calls (`ir.Func.needsObject`).
+    if (g.ret2_ty != null or g.sret_param) return null;
+    for (g.blocks.items) |b| for (b.ops.items) |o| if (o == .call and o.call.extended()) return null;
     const types = g.typeCheck(gpa) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.TypeMismatch => return null,
@@ -331,7 +335,7 @@ fn cloneOp(a: std.mem.Allocator, op: ir.Op, m: []const ir.VReg, base: u32) std.m
             x.then_args = try mapped(a, x.then_args, m);
             x.else_args = try mapped(a, x.else_args, m);
         },
-        .ret => unreachable,
+        .ret, .ret2 => unreachable,
     }
     switch (o) {
         inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract => |*x| x.dst = m[x.dst],

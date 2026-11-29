@@ -43,6 +43,7 @@ const bld = @import("builder.zig");
 const ir = @import("../core/ir.zig");
 const ra = @import("../core/regalloc.zig");
 const rc = @import("../core/reg_classes.zig");
+const abi = @import("../core/abi.zig");
 const cpu = @import("cpu.zig");
 const CodeBuffer = @import("../core/code_buffer.zig").CodeBuffer;
 const Gp = x.Gp;
@@ -109,18 +110,31 @@ const fs1: Xmm = if (win) 5 else 15;
 /// SysV float argument/result registers xmm0..7 (typed signatures and calls; not on Win64).
 const fp_args = 8;
 
-/// A call with a float argument or result: registers only, GP and FP counted apart (SysV).
+/// A call with a float argument or result, or an object-code call (indirect callee, pair
+/// result, indirect result): SysV placement (`abi.place`, GP and FP counted apart, then the
+/// stack). The indirect-result address is the first GP argument.
 fn isTypedCall(types: []const ir.Type, c: anytype) bool {
-    if (c.ret_ty != .i64) return true;
+    if (c.ret_ty != .i64 or c.extended()) return true;
     for (c.args) |v| if (types[v] != .i64) return true;
     return false;
 }
-/// Argument register of parameter `i` of a typed signature (GP index or xmm number).
-fn typedParamReg(f: *const ir.Func, i: usize) u8 {
-    const fp = f.paramType(i) != .i64;
-    var n: u8 = 0;
-    for (0..i) |j| n += @intFromBool((f.paramType(j) != .i64) == fp);
-    return n;
+/// Places the arguments of typed call `c`: `places[i]` for `c.params()[i]`. Returns the size
+/// of the stack argument area.
+fn callPlaces(types: []const ir.Type, c: anytype, places: *[ir.max_args]abi.Place) u32 {
+    const ps = c.params();
+    var tys: [ir.max_args]ir.Type = undefined;
+    for (ps, 0..) |v, i| tys[i] = types[v];
+    return abi.place(.sysv, tys[0..ps.len], places);
+}
+/// Places the parameters of a typed signature (`places.len == f.params`).
+fn paramPlaces(f: *const ir.Func, places: []abi.Place) u32 {
+    var tys: [ir.max_args]ir.Type = undefined;
+    for (0..f.params) |i| tys[i] = f.paramType(i);
+    return abi.place(.sysv, tys[0..f.params], places);
+}
+/// GP result register `n` of a pair (`abi.results`).
+fn resultGp(n: u8) Gp {
+    return if (n == 0) .rax else .rdx;
 }
 
 pub const Options = struct {
@@ -291,6 +305,7 @@ fn analyze(A: std.mem.Allocator, gpa: std.mem.Allocator, clobbers: *std.ArrayLis
             for (o.uses(&buf)) |u| if (k.glob[u] == null) {
                 early[u] = true;
             };
+            if (o == .call and o.call.dst2 != ir.no_vreg) ndefs[o.call.dst2] +|= 1;
             if (o.def()) |d| {
                 ndefs[d] +|= 1;
                 if (o == .@"const" and ndefs[d] == 1 and !early[d]) {
@@ -302,6 +317,7 @@ fn analyze(A: std.mem.Allocator, gpa: std.mem.Allocator, clobbers: *std.ArrayLis
         // Definitions in the other blocks only matter for the candidates.
         if (candidates) for (f.blocks.items[1..]) |blk| for (blk.ops.items) |o| {
             if (o.def()) |d| ndefs[d] +|= 1;
+            if (o == .call and o.call.dst2 != ir.no_vreg) ndefs[o.call.dst2] +|= 1;
         };
         for (k.glob, 0..) |*g, v| if (ndefs[v] != 1 or early[v]) {
             g.* = null;
@@ -330,20 +346,16 @@ fn analyze(A: std.mem.Allocator, gpa: std.mem.Allocator, clobbers: *std.ArrayLis
         }
     };
     if (f.param_types.len != 0) {
-        var ng: usize = 0;
-        var nf: usize = 0;
-        for (0..f.params) |i| if (f.paramType(i) != .i64) {
-            if (win) return error.UnsupportedType;
-            if (nf == fp_args) return error.TooManyParams;
-            fhints[i].reg = @intCast(nf);
-            nf += 1;
-        } else {
-            if (ng == cc.args.len) return error.TooManyParams;
-            H.reg(hints, @intCast(i), cc.args[ng]);
-            ng += 1;
+        if (win) return error.UnsupportedType;
+        var places: [ir.max_args]abi.Place = undefined;
+        _ = paramPlaces(f, places[0..f.params]);
+        for (places[0..f.params], 0..) |p, i| switch (p) {
+            .fp => |r| fhints[i].reg = r,
+            .gp => |r| H.reg(hints, @intCast(i), cc.args[r]),
+            .stack => {},
         };
     } else for (0..@min(f.params, cc.args.len)) |i| H.reg(hints, @intCast(i), cc.args[i]);
-    if (win and f.ret_ty != .i64) return error.UnsupportedType;
+    if (win and (f.ret_ty != .i64 or f.ret2_ty != null)) return error.UnsupportedType;
     const rax_rdx = (@as(ra.RegMask, 1) << @intCast(absOf(.rax))) | (@as(ra.RegMask, 1) << @intCast(absOf(.rdx)));
     const rcx_m = @as(ra.RegMask, 1) << @intCast(absOf(.rcx));
 
@@ -406,23 +418,33 @@ fn analyze(A: std.mem.Allocator, gpa: std.mem.Allocator, clobbers: *std.ArrayLis
                 .call => |c| if (isTypedCall(types, c)) {
                     if (win) return error.UnsupportedType;
                     try calls.append(A, pos);
-                    var ng: usize = 0;
-                    var nf: usize = 0;
-                    for (c.args) |a| if (types[a] != .i64) {
-                        if (nf == fp_args) return error.TooManyArgs;
-                        if (fhints[a].reg == ra.no_reg) fhints[a].reg = @intCast(nf);
-                        nf += 1;
-                    } else {
-                        if (ng == cc.args.len) return error.TooManyArgs;
-                        if (k.get(a) == null) {
+                    var places: [ir.max_args]abi.Place = undefined;
+                    _ = callPlaces(types, c, &places);
+                    const ps = c.params();
+                    for (ps, places[0..ps.len]) |a, p| switch (p) {
+                        .fp => |r| if (fhints[a].reg == ra.no_reg) {
+                            fhints[a].reg = r;
+                        },
+                        .gp => |r| if (k.get(a) == null) {
                             needs[a] = true;
-                            H.reg(hints, a, cc.args[ng]);
-                        }
-                        ng += 1;
+                            H.reg(hints, a, cc.args[r]);
+                        },
+                        .stack => if (types[a] == .i64 and k.get(a) == null) {
+                            needs[a] = true;
+                        },
                     };
-                    if (c.ret_ty != .i64) {
-                        if (fhints[c.dst].reg == ra.no_reg) fhints[c.dst].reg = 0;
-                    } else H.reg(hints, c.dst, .rax);
+                    if (c.indirect and k.get(c.args[0]) == null) needs[c.args[0]] = true;
+                    const rp = abi.results(c.ret_ty, if (c.dst2 != ir.no_vreg) c.ret2_ty else null);
+                    const ds = [2]ir.VReg{ c.dst, c.dst2 };
+                    const nres = @as(usize, 1) + @intFromBool(c.dst2 != ir.no_vreg);
+                    for (ds[0..nres], rp[0..nres]) |d, p| switch (p) {
+                        .fp => |r| if (fhints[d].reg == ra.no_reg) {
+                            fhints[d].reg = r;
+                        },
+                        .gp => |r| H.reg(hints, d, resultGp(r)),
+                        .stack => unreachable,
+                    };
+                    if (c.dst2 != ir.no_vreg) varying[c.dst2] = true;
                 } else {
                     try calls.append(A, pos);
                     for (c.args, 0..) |a, i| if (k.get(a) == null) {
@@ -444,11 +466,25 @@ fn analyze(A: std.mem.Allocator, gpa: std.mem.Allocator, clobbers: *std.ArrayLis
                     needs[v] = true;
                     H.reg(hints, v, .rax);
                 },
+                .ret2 => |c| {
+                    const rp = abi.results(types[c.a], types[c.b]);
+                    for ([2]ir.VReg{ c.a, c.b }, rp) |v, p| switch (p) {
+                        .fp => |r| if (fhints[v].reg == ra.no_reg) {
+                            fhints[v].reg = r;
+                        },
+                        .gp => |r| if (k.get(v) == null) {
+                            needs[v] = true;
+                            H.reg(hints, v, resultGp(r));
+                        },
+                        .stack => unreachable,
+                    };
+                },
             }
             if (o.def()) |d| {
                 if (cd == null) varying[d] = true;
                 k.set(d, cd);
             }
+            if (o.* == .call and o.call.dst2 != ir.no_vreg) k.set(o.call.dst2, null);
         }
     }
     const gtypes = try A.dupe(ir.Type, types);
@@ -552,8 +588,11 @@ fn lowerInto(backing: std.mem.Allocator, f0: *const ir.Func, b: anytype, opts: O
     // Frame slots (`slot` ops) below the FP spill slots, 16-aligned (rbp is 16-aligned).
     const slot_offs = try A.alloc(u32, f.slots.items.len);
     const slot_area = ir.slotOffsets(f, slot_offs);
-    const use_rbp = res.num_slots + fres.num_slots != 0 or f.slots.items.len != 0 or
-        (f.param_types.len == 0 and f.params > cc.args.len);
+    const stack_params = if (f.param_types.len == 0) f.params > cc.args.len else blk: {
+        var places: [ir.max_args]abi.Place = undefined;
+        break :blk paramPlaces(f, places[0..f.params]) != 0;
+    };
+    const use_rbp = res.num_slots + fres.num_slots != 0 or f.slots.items.len != 0 or stack_params;
     // GP slot k at [rbp - 8*(nsaved+1+k)]; FP slot k at [rbp - fbase - fsz*(k+1)] (16-aligned
     // for vectors: rbp is 16-aligned after `push rbp`).
     const fbase = std.mem.alignForward(u32, 8 * (nsaved + res.num_slots), fsz);
@@ -959,45 +998,73 @@ fn Lowering(comptime B: type) type {
                 }
             }
         }
-        /// Typed signature: GP parameters in rdi.. and FP ones in xmm0.., counted apart.
+        /// Typed signature: GP parameters in rdi.. and FP ones in xmm0.., counted apart, then
+        /// the stack (`abi.place`).
         fn typedParams(s: *Self) !void {
             const f = s.func;
+            var places: [ir.max_args]abi.Place = undefined;
+            _ = paramPlaces(f, places[0..f.params]);
             var moves: [ir.max_args]Move = undefined;
             var nm: usize = 0;
             var fd: [fp_args]Xmm = undefined;
             var fsr: [fp_args]Xmm = undefined;
             var nfm: usize = 0;
-            for (0..f.params) |i| {
+            for (places[0..f.params], 0..) |p, i| {
                 const v: ir.VReg = @intCast(i);
-                const r = typedParamReg(f, i);
-                if (f.paramType(i) != .i64) switch (s.fres.locs[v]) {
-                    .reg => |d| {
-                        fd[nfm] = @intCast(d);
-                        fsr[nfm] = @intCast(r);
-                        nfm += 1;
-                    },
-                    .stack => |k| try s.b.emit(.sseMR, .{ movFor(s.types[v], true), s.fslot(k), @as(Xmm, @intCast(r)) }),
-                    .none => {},
-                } else {
-                    const a = cc.args[r];
-                    switch (s.res.locs[v]) {
+                switch (p) {
+                    .fp => |r| switch (s.fres.locs[v]) {
                         .reg => |d| {
-                            moves[nm] = .{ .dst = gpOf(d), .src = .{ .reg = a } };
-                            nm += 1;
+                            fd[nfm] = @intCast(d);
+                            fsr[nfm] = @intCast(r);
+                            nfm += 1;
                         },
-                        .stack => |k| {
-                            try s.b.emit(.movMR, .{ s.gslot(k), a });
-                            if (s.segReg(v)) |d| {
-                                moves[nm] = .{ .dst = d, .src = .{ .reg = a } };
-                                nm += 1;
-                            }
-                        },
+                        .stack => |k| try s.b.emit(.sseMR, .{ movFor(s.types[v], true), s.fslot(k), @as(Xmm, @intCast(r)) }),
                         .none => {},
-                    }
+                    },
+                    .gp => |r| {
+                        const a = cc.args[r];
+                        switch (s.res.locs[v]) {
+                            .reg => |d| {
+                                moves[nm] = .{ .dst = gpOf(d), .src = .{ .reg = a } };
+                                nm += 1;
+                            },
+                            .stack => |k| {
+                                try s.b.emit(.movMR, .{ s.gslot(k), a });
+                                if (s.segReg(v)) |d| {
+                                    moves[nm] = .{ .dst = d, .src = .{ .reg = a } };
+                                    nm += 1;
+                                }
+                            },
+                            .none => {},
+                        }
+                    },
+                    .stack => {},
                 }
             }
             try s.parMove(moves[0..nm]);
             try s.fparMove(fd[0..nfm], fsr[0..nfm]);
+            // Stack parameters above the return address and the saved rbp.
+            const above = 2 * abi.stack_slot;
+            for (places[0..f.params], 0..) |p, i| if (p == .stack) {
+                const v: ir.VReg = @intCast(i);
+                const m = x.ptr(.rbp, @intCast(above + p.stack));
+                if (f.paramType(i) != .i64) switch (s.fres.locs[v]) {
+                    .reg => |d| try s.b.emit(.sseRM, .{ movFor(s.types[v], true), @as(Xmm, @intCast(d)), m }),
+                    .stack => |k| {
+                        try s.b.emit(.sseRM, .{ movFor(s.types[v], true), fs0, m });
+                        try s.b.emit(.sseMR, .{ movFor(s.types[v], true), s.fslot(k), fs0 });
+                    },
+                    .none => {},
+                } else switch (s.res.locs[v]) {
+                    .reg => |d| try s.b.emit(.movRM, .{ gpOf(d), m }),
+                    .stack => |k| {
+                        const r = s.segReg(v) orelse s0;
+                        try s.b.emit(.movRM, .{ r, m });
+                        try s.b.emit(.movMR, .{ s.gslot(k), r });
+                    },
+                    .none => {},
+                }
+            };
         }
         /// Parallel xmm moves `dsts[i] <- srcs[i]` (whole registers; fs0 breaks cycles).
         fn fparMove(s: *Self, dsts: []Xmm, srcs: []Xmm) !void {
@@ -1159,6 +1226,37 @@ fn Lowering(comptime B: type) type {
                     if (s.types[v] != .i64) {
                         try s.fmov(0, s.floc(v), s.types[v]);
                     } else if (s.k.get(v)) |k| try s.materialize(.rax, k) else try s.movTo(.rax, try s.loc(v));
+                    try s.epilog();
+                },
+                .ret2 => |c| {
+                    const rp = abi.results(s.types[c.a], s.types[c.b]);
+                    const vs = [2]ir.VReg{ c.a, c.b };
+                    var moves: [2]Move = undefined;
+                    var nm: usize = 0;
+                    var fd: [2]Xmm = undefined;
+                    var fsr: [2]Xmm = undefined;
+                    var nfm: usize = 0;
+                    for (vs, rp) |v, p| switch (p) {
+                        .gp => |r| {
+                            moves[nm] = .{ .dst = resultGp(r), .src = if (s.k.get(v)) |k| .{ .imm = k } else switch (try s.loc(v)) {
+                                .reg => |q| .{ .reg = q },
+                                .mem => |m| .{ .mem = m },
+                            } };
+                            nm += 1;
+                        },
+                        .fp => |r| if (s.floc(v) == .reg) {
+                            fd[nfm] = @intCast(r);
+                            fsr[nfm] = s.floc(v).reg;
+                            nfm += 1;
+                        },
+                        .stack => unreachable,
+                    };
+                    try s.parMove(moves[0..nm]);
+                    try s.fparMove(fd[0..nfm], fsr[0..nfm]);
+                    for (vs, rp) |v, p| if (p == .fp) switch (s.floc(v)) {
+                        .reg => {},
+                        .mem => |m| try b.emit(.sseRM, .{ movFor(s.types[v], true), @as(Xmm, @intCast(p.fp)), m }),
+                    };
                     try s.epilog();
                 },
             }
@@ -1391,7 +1489,9 @@ fn Lowering(comptime B: type) type {
             try s.put(c.dst, result);
         }
 
-        /// A call with float arguments or result (SysV registers only, checked by `analyze`).
+        /// A typed or object-code call (`isTypedCall`): `abi.place`d arguments, the stack ones
+        /// stored below rsp first, an indirect callee in r11, a pair result in rax/rdx,
+        /// xmm0/xmm1 or rax/xmm0.
         fn typedCall(s: *Self, c: anytype) !void {
             const b = s.b;
             const saves = s.call_saves[s.call_start[s.ncall]..s.call_start[s.ncall + 1]];
@@ -1399,49 +1499,87 @@ fn Lowering(comptime B: type) type {
             for (saves) |v| {
                 try b.emit(.movMR, .{ s.gslot(s.res.save_slot[v].?), gpOf(s.res.locs[v].reg) });
             }
+            var places: [ir.max_args]abi.Place = undefined;
+            const stack = std.mem.alignForward(u32, callPlaces(s.types, c, &places), abi.stack_align);
+            const ps = c.params();
+            if (stack != 0) {
+                try b.emit(.subRI, .{ .rsp, @intCast(stack) });
+                for (ps, places[0..ps.len]) |a, p| if (p == .stack) {
+                    const m = x.ptr(.rsp, @intCast(p.stack));
+                    if (s.types[a] != .i64) {
+                        try b.emit(.sseMR, .{ movFor(s.types[a], true), m, try s.fsrc(a, fs0) });
+                    } else if (s.k.get(a)) |k| {
+                        try b.emit(.movRI, .{ s0, k });
+                        try b.emit(.movMR, .{ m, s0 });
+                    } else try b.emit(.movMR, .{ m, try s.src(a, s0) });
+                };
+            }
+            if (c.indirect) {
+                const v = c.args[0];
+                if (s.k.get(v)) |k| try b.emit(.movRI, .{ s1, k }) else try s.movTo(s1, try s.loc(v));
+            }
             var moves: [ir.max_args]Move = undefined;
             var nm: usize = 0;
             var fd: [fp_args]Xmm = undefined;
             var fsr: [fp_args]Xmm = undefined;
             var nfm: usize = 0;
             var nf: u8 = 0;
-            for (c.args) |a| if (s.types[a] != .i64) {
-                if (s.floc(a) == .reg) {
-                    fd[nfm] = @intCast(nf);
-                    fsr[nfm] = s.floc(a).reg;
-                    nfm += 1;
-                }
-                nf += 1;
-            } else {
-                moves[nm] = .{ .dst = cc.args[nm], .src = if (s.k.get(a)) |k| .{ .imm = k } else switch (try s.loc(a)) {
-                    .reg => |r| .{ .reg = r },
-                    .mem => |m| .{ .mem = m },
-                } };
-                nm += 1;
+            for (ps, places[0..ps.len]) |a, p| switch (p) {
+                .fp => |r| {
+                    if (s.floc(a) == .reg) {
+                        fd[nfm] = @intCast(r);
+                        fsr[nfm] = s.floc(a).reg;
+                        nfm += 1;
+                    }
+                    nf = @max(nf, r + 1);
+                },
+                .gp => |r| {
+                    moves[nm] = .{ .dst = cc.args[r], .src = if (s.k.get(a)) |k| .{ .imm = k } else switch (try s.loc(a)) {
+                        .reg => |q| .{ .reg = q },
+                        .mem => |m| .{ .mem = m },
+                    } };
+                    nm += 1;
+                },
+                .stack => {},
             };
             try s.parMove(moves[0..nm]);
             try s.fparMove(fd[0..nfm], fsr[0..nfm]);
-            nf = 0;
-            for (c.args) |a| if (s.types[a] != .i64) {
-                switch (s.floc(a)) {
-                    .reg => {},
-                    .mem => |m| try b.emit(.sseRM, .{ movFor(s.types[a], true), @as(Xmm, @intCast(nf)), m }),
-                }
-                nf += 1;
+            for (ps, places[0..ps.len]) |a, p| if (p == .fp) switch (s.floc(a)) {
+                .reg => {},
+                .mem => |m| try b.emit(.sseRM, .{ movFor(s.types[a], true), @as(Xmm, @intCast(p.fp)), m }),
             };
             // Variadic callees read the vector register count from al.
             try b.emit(.movRI, .{ .rax, nf });
-            if (c.sym != ir.no_sym) try b.emit(.callSym, .{c.sym}) else try b.emit(.callAbs, .{c.addr});
-            var result: Gp = .rax;
+            if (c.indirect) {
+                try b.emit(.callR, .{s1});
+            } else if (c.sym != ir.no_sym) try b.emit(.callSym, .{c.sym}) else try b.emit(.callAbs, .{c.addr});
+            if (stack != 0) try b.emit(.addRI, .{ .rsp, @intCast(stack) });
+            const two = c.dst2 != ir.no_vreg;
+            const rp = abi.results(c.ret_ty, if (two) c.ret2_ty else null);
+            // GP results leave rax/rdx before the restores (and before each other's puts).
+            var g: [2]Gp = .{ .rax, .rax };
+            if (two) {
+                const scratch = [2]Gp{ s0, s1 };
+                for (rp, 0..) |p, i| if (p == .gp) {
+                    try b.emit(.movRR, .{ scratch[i], resultGp(p.gp) });
+                    g[i] = scratch[i];
+                };
+                if (rp[0] == .fp and rp[1] == .fp) try b.emit(.sseRR, .{ .movaps, fs0, 1 });
+            }
             for (saves) |v| {
                 const r = gpOf(s.res.locs[v].reg);
-                if (r == .rax and result == .rax) {
+                if (!two and r == .rax and g[0] == .rax) {
                     try b.emit(.movRR, .{ s1, .rax });
-                    result = s1;
+                    g[0] = s1;
                 }
                 try b.emit(.movRM, .{ r, s.gslot(s.res.save_slot[v].?) });
             }
-            if (c.ret_ty != .i64) try s.fput(c.dst, 0) else try s.put(c.dst, result);
+            if (rp[0] == .fp) try s.fput(c.dst, 0) else try s.put(c.dst, g[0]);
+            if (two) switch (rp[1]) {
+                .fp => |r| try s.fput(c.dst2, if (rp[0] == .fp) fs0 else @as(Xmm, @intCast(r))),
+                .gp => try s.put(c.dst2, g[1]),
+                .stack => unreachable,
+            };
         }
 
         // ---- floats and vectors ----

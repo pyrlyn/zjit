@@ -103,7 +103,7 @@ fn buildInput(comptime compact: bool, A: std.mem.Allocator, f: *const ir.Func, t
     for (f.blocks.items) |blk| {
         ninst += blk.ops.items.len;
         for (blk.ops.items) |o| nvars += switch (o) {
-            .call => |c| c.args.len + 1,
+            .call => |c| c.args.len + 2,
             .bra => |c| c.args.len,
             .cbra => |c| 2 + c.then_args.len + c.else_args.len,
             else => 3,
@@ -150,9 +150,14 @@ fn buildInput(comptime compact: bool, A: std.mem.Allocator, f: *const ir.Func, t
             var p: Push = .{ .vs = vs.allocatedSlice(), .vi = vs.items.len, .types = types, .class = class };
             const ub = vs.items.len;
             var def: ?ir.VReg = null;
+            var def2: ?ir.VReg = null;
             switch (o.*) {
                 .br => {},
                 .ret => |v| p.add(v),
+                .ret2 => |x| {
+                    p.add(x.a);
+                    p.add(x.b);
+                },
                 inline .@"const", .fconst, .slot, .addr => |x| def = x.dst,
                 .copy => |x| {
                     p.add(x.src);
@@ -182,6 +187,7 @@ fn buildInput(comptime compact: bool, A: std.mem.Allocator, f: *const ir.Func, t
                 .call => |x| {
                     for (x.args) |v| p.add(v);
                     def = x.dst;
+                    if (x.dst2 != ir.no_vreg) def2 = x.dst2;
                 },
                 .bra => |x| for (x.args) |v| p.add(v),
                 .cbra => |x| {
@@ -193,6 +199,7 @@ fn buildInput(comptime compact: bool, A: std.mem.Allocator, f: *const ir.Func, t
             }
             const d0 = p.vi;
             if (def) |dv| p.add(dv);
+            if (def2) |dv| p.add(dv);
             vs.items.len = p.vi;
             const nd = p.vi - d0;
             insts[i + extra] = if (compact) .{ .offset = @intCast(ub), .nuses = @intCast(d0 - ub), .ndefs = @intCast(nd), .is_call = o.* == .call, .is_copy = mark_copies and o.* == .copy and nd == 1 } else .{ .uses = unset[0 .. d0 - ub], .defs = unset[0..nd], .is_call = o.* == .call, .is_copy = mark_copies and o.* == .copy and nd == 1 };
@@ -331,6 +338,7 @@ fn Source(comptime class: ?Class, comptime typed: bool) type {
                             try collector.call();
                             for (x.args) |v| try c.use(v);
                             def = x.dst;
+                            if (x.dst2 != ir.no_vreg and s.member(x.dst2)) try collector.def(x.dst2);
                         },
                         .bra => |x| for (x.args) |v| try c.use(v),
                         .cbra => |x| {

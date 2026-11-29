@@ -754,6 +754,7 @@ fn strictExec(f: *const ir.Func, input: i64, max_steps: usize, s: *Strict) !i64 
                     break;
                 },
                 .ret => |v| return ir.toI(regs[v]),
+                .ret2 => unreachable, // test programs return one value
             }
         }
     }

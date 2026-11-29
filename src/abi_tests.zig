@@ -1,0 +1,401 @@
+//! Object-code calls on the host JIT (x86-64 System V, AArch64): indirect callees, pair
+//! results (`call` with two results, `ret2`), indirect results (`sret`) and typed stack
+//! arguments, checked against Zig functions with the C calling convention, also with the
+//! register sets restricted so that every value is spilled.
+const std = @import("std");
+const builtin = @import("builtin");
+const ir = @import("core/ir.zig");
+const CodeBuffer = @import("core/code_buffer.zig").CodeBuffer;
+const JitRuntime = @import("core/jit_runtime.zig");
+const opts = @import("pyrlyn_jit_options");
+const t = std.testing;
+
+const host = switch (builtin.cpu.arch) {
+    .x86_64 => if (opts.x86_64 and builtin.os.tag != .windows) @import("x86_64/compiler.zig") else void,
+    .aarch64 => if (opts.aarch64) @import("aarch64/compiler.zig") else void,
+    else => void,
+};
+const can_run = host != void;
+
+/// Register sets of the spill runs: the fewest registers the compilers accept.
+const few_gp: u64 = switch (builtin.cpu.arch) {
+    .aarch64 => 0b11 << 19, // x19, x20
+    else => (1 << 3) | (1 << 12), // rbx, r12
+};
+const few_fp: u64 = 0b11 << 16;
+
+const Spill = enum { regs, spill };
+
+fn compileFor(f: *const ir.Func, cb: *CodeBuffer, spill: Spill) !JitRuntime.Function {
+    var o: host.Options = .{};
+    if (spill == .spill) {
+        o.allocatable = few_gp;
+        o.fp_allocatable = few_fp;
+    }
+    _ = try host.compile(t.allocator, f, cb, o);
+    return JitRuntime.add(cb);
+}
+
+/// Parses `src`, replacing `@N` in it by the decimal address `addrs[N]`.
+fn parseWith(src: []const u8, addrs: []const usize) !ir.Func {
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(t.allocator);
+    var i: usize = 0;
+    while (i < src.len) : (i += 1) {
+        if (src[i] == '@' and i + 1 < src.len and std.ascii.isDigit(src[i + 1])) {
+            try buf.print(t.allocator, "{d}", .{addrs[src[i + 1] - '0']});
+            i += 1;
+        } else try buf.append(t.allocator, src[i]);
+    }
+    return ir.parse(t.allocator, buf.items);
+}
+
+fn mix3(a: i64, x: f64, b: i64) callconv(.c) i64 {
+    return a * 1000 + @as(i64, @intFromFloat(x)) * 10 + b;
+}
+
+test "abi: indirect calls through a register, a spilled vreg and a constant address" {
+    if (!can_run) return error.SkipZigTest;
+    for ([_]Spill{ .regs, .spill }) |sp| {
+        var f = try parseWith(
+            \\func ind 2
+            \\e:
+            \\  v2 = fconst.f64 4.0
+            \\  v3 = call *v0 v1 v2 v1
+            \\  v4 = const @0
+            \\  v5 = call *v4 v3 v2 v1
+            \\  v6 = add v5 v0
+            \\  ret v6
+        , &.{@intFromPtr(&mix3)});
+        defer f.deinit();
+        try t.expect(f.needsObject());
+        var cb = CodeBuffer.init(t.allocator);
+        defer cb.deinit();
+        const fun = try compileFor(&f, &cb, sp);
+        defer fun.release();
+        const p = fun.ptr(*const fn (usize, i64) callconv(.c) i64);
+        const want = mix3(mix3(7, 4.0, 7), 4.0, 7) + @as(i64, @intCast(@intFromPtr(&mix3)));
+        try t.expectEqual(want, p(@intFromPtr(&mix3), 7));
+    }
+}
+
+const I2 = extern struct { a: i64, b: i64 };
+const F2 = extern struct { a: f64, b: f64 };
+
+fn divmod(a: i64, b: i64) callconv(.c) I2 {
+    return .{ .a = @divTrunc(a, b), .b = @rem(a, b) };
+}
+fn polar(r: f64, k: f64) callconv(.c) F2 {
+    return .{ .a = r * k, .b = r - k };
+}
+
+test "abi: pair results of C functions and pair returns called from C" {
+    if (!can_run) return error.SkipZigTest;
+    for ([_]Spill{ .regs, .spill }) |sp| {
+        // Both results live across another call; the pairs come back swapped.
+        var f = try parseWith(
+            \\func pairs 2 i64 i64 -> i64 i64
+            \\e:
+            \\  v2 = const @0
+            \\  v3, v4 = call.i64.i64 *v2 v0 v1
+            \\  v5 = cvt.f64.i64 v3
+            \\  v6 = cvt.f64.i64 v4
+            \\  v7 = const @1
+            \\  v8, v9 = call.f64.f64 *v7 v5 v6
+            \\  v10 = cvt.i64.f64 v8
+            \\  v11 = cvt.i64.f64 v9
+            \\  v12 = add v10 v4
+            \\  v13 = add v11 v3
+            \\  ret2 v13 v12
+        , &.{ @intFromPtr(&divmod), @intFromPtr(&polar) });
+        defer f.deinit();
+        var cb = CodeBuffer.init(t.allocator);
+        defer cb.deinit();
+        const fun = try compileFor(&f, &cb, sp);
+        defer fun.release();
+        const p = fun.ptr(*const fn (i64, i64) callconv(.c) I2);
+        for ([_][2]i64{ .{ 47, 5 }, .{ -100, 7 }, .{ 3, 9 } }) |ab| {
+            const q = divmod(ab[0], ab[1]);
+            const r = polar(@floatFromInt(q.a), @floatFromInt(q.b));
+            const got = p(ab[0], ab[1]);
+            try t.expectEqual(@as(i64, @intFromFloat(r.b)) + q.a, got.a);
+            try t.expectEqual(@as(i64, @intFromFloat(r.a)) + q.b, got.b);
+        }
+    }
+}
+
+test "abi: mixed pairs between compiled functions (one result per class)" {
+    if (!can_run) return error.SkipZigTest;
+    for ([_]Spill{ .regs, .spill }) |sp| {
+        var g = try ir.parse(t.allocator,
+            \\func split 1 f64 -> f64 i64
+            \\e:
+            \\  v1 = cvt.i64.f64 v0
+            \\  v2 = cvt.f64.i64 v1
+            \\  v3 = sub.f64 v0 v2
+            \\  ret2 v3 v1
+        );
+        defer g.deinit();
+        var gcb = CodeBuffer.init(t.allocator);
+        defer gcb.deinit();
+        const gf = try compileFor(&g, &gcb, sp);
+        defer gf.release();
+        var f = try parseWith(
+            \\func use 1 f64 -> i64 f64
+            \\e:
+            \\  v1 = const @0
+            \\  v2, v3 = call.f64.i64 *v1 v0
+            \\  v4 = mul v3 v3
+            \\  ret2 v4 v2
+        , &.{@intFromPtr(gf.ptr(*const anyopaque))});
+        defer f.deinit();
+        var cb = CodeBuffer.init(t.allocator);
+        defer cb.deinit();
+        const fun = try compileFor(&f, &cb, sp);
+        defer fun.release();
+        // An (i64, f64) pair returns in the first GP and the first FP register: a C
+        // `struct { i64; f64; }` on System V. Read both through a pair-of-pairs wrapper.
+        var w = try parseWith(
+            \\func wrap 2 f64 i64 -> f64
+            \\e:
+            \\  v2 = const @0
+            \\  v3, v4 = call.i64.f64 *v2 v0
+            \\  v5 = cvt.f64.i64 v3
+            \\  v6 = add.f64 v5 v4
+            \\  ret v6
+        , &.{@intFromPtr(fun.ptr(*const anyopaque))});
+        defer w.deinit();
+        var wcb = CodeBuffer.init(t.allocator);
+        defer wcb.deinit();
+        const wf = try compileFor(&w, &wcb, sp);
+        defer wf.release();
+        const p = wf.ptr(*const fn (f64, i64) callconv(.c) f64);
+        try t.expectEqual(@as(f64, 49.0 + 0.25), p(7.25, 0));
+        try t.expectEqual(@as(f64, 9.0 - 0.5), p(-3.5, 0));
+    }
+}
+
+const Big = extern struct { a: i64, b: i64, c: f64, d: i64 };
+
+fn makeBig(x: i64, y: f64) callconv(.c) Big {
+    return .{ .a = x, .b = -x, .c = y * 2, .d = x + 1 };
+}
+
+test "abi: indirect results (sret) in calls and in signatures" {
+    if (!can_run) return error.SkipZigTest;
+    for ([_]Spill{ .regs, .spill }) |sp| {
+        // Caller: a frame slot receives the C function's result.
+        var f = try parseWith(
+            \\func get 2 i64 f64 -> f64
+            \\slot 32 8
+            \\e:
+            \\  v2 = slot 0
+            \\  v3 = const @0
+            \\  v4 = call *v3 sret v2 v0 v1
+            \\  v5 = load v2 8
+            \\  v6 = load.f64 v2 16
+            \\  v7 = load v2 24
+            \\  v8 = add v5 v7
+            \\  v9 = cvt.f64.i64 v8
+            \\  v10 = add.f64 v9 v6
+            \\  ret v10
+        , &.{@intFromPtr(&makeBig)});
+        defer f.deinit();
+        var cb = CodeBuffer.init(t.allocator);
+        defer cb.deinit();
+        const fun = try compileFor(&f, &cb, sp);
+        defer fun.release();
+        const p = fun.ptr(*const fn (i64, f64) callconv(.c) f64);
+        try t.expectEqual(@as(f64, 1.0 + 3.0), p(5, 1.5));
+
+        // Callee: v0 is the result address (x8 on AArch64, rdi on x86-64, returned in rax).
+        var g = try ir.parse(t.allocator,
+            \\func make 3 i64 i64 f64 sret
+            \\e:
+            \\  store v0 0 v1
+            \\  v3 = sub v0 v0
+            \\  v4 = sub v3 v1
+            \\  store v0 8 v4
+            \\  v5 = add.f64 v2 v2
+            \\  store.f64 v0 16 v5
+            \\  v6 = const 1
+            \\  v7 = add v1 v6
+            \\  store v0 24 v7
+            \\  ret v0
+        );
+        defer g.deinit();
+        var gcb = CodeBuffer.init(t.allocator);
+        defer gcb.deinit();
+        const gf = try compileFor(&g, &gcb, sp);
+        defer gf.release();
+        const q = gf.ptr(*const fn (i64, f64) callconv(.c) Big);
+        try t.expectEqual(makeBig(9, -2.25), q(9, -2.25));
+    }
+}
+
+test "abi: typed stack arguments in calls and in signatures" {
+    if (!can_run) return error.SkipZigTest;
+    for ([_]Spill{ .regs, .spill }) |sp| {
+        // Callee with stack parameters of both classes (GP after x7 / r9, FP after v7 / xmm7,
+        // f32 packed on Apple AArch64).
+        var g = try ir.parse(t.allocator,
+            \\func sum 16 i64 f32 i64 f64 i64 i64 i64 i64 i64 i64 i64 f32 f64 f32 f64 f32 -> f64
+            \\e:
+            \\  v16 = cvt.f64.i64 v0
+            \\  v17 = cvt.f64.i64 v10
+            \\  v18 = cvt.f64.f32 v1
+            \\  v19 = cvt.f64.f32 v15
+            \\  v20 = mul.f64 v17 v19
+            \\  v21 = add.f64 v16 v20
+            \\  v22 = add.f64 v21 v18
+            \\  v23 = add.f64 v22 v14
+            \\  v24 = cvt.f64.f32 v13
+            \\  v25 = add.f64 v23 v24
+            \\  v26 = add v8 v9
+            \\  v27 = cvt.f64.i64 v26
+            \\  v28 = add.f64 v25 v27
+            \\  v29 = add.f64 v28 v12
+            \\  v30 = cvt.f64.f32 v11
+            \\  v31 = add.f64 v29 v30
+            \\  v32 = add.f64 v31 v3
+            \\  ret v32
+        );
+        defer g.deinit();
+        var gcb = CodeBuffer.init(t.allocator);
+        defer gcb.deinit();
+        const gf = try compileFor(&g, &gcb, sp);
+        defer gf.release();
+        const S = *const fn (i64, f32, i64, f64, i64, i64, i64, i64, i64, i64, i64, f32, f64, f32, f64, f32) callconv(.c) f64;
+        const q = gf.ptr(S);
+        const want: f64 = 1.0 + 11.0 * 2.5 + 0.5 + 64.0 + 8.0 + (7 + 9) + 32.0 + 4.0 + 1.25;
+        try t.expectEqual(want, q(1, 0.5, 2, 1.25, 3, 4, 5, 6, 7, 9, 11, 4.0, 32.0, 8.0, 64.0, 2.5));
+        // Caller of the same function at its absolute address (an indirect callee would be a
+        // 17th operand): stack arguments stored below sp.
+        var f = try parseWith(
+            \\func call16 2 i64 f64 -> f64
+            \\e:
+            \\  v3 = fconst.f32 0.5
+            \\  v4 = fconst.f32 4.0
+            \\  v5 = fconst.f32 8.0
+            \\  v6 = fconst.f32 2.5
+            \\  v7 = fconst.f64 32.0
+            \\  v8 = fconst.f64 64.0
+            \\  v9 = const 9
+            \\  v10 = const 11
+            \\  v11 = call.f64 @0 v0 v3 v0 v1 v0 v0 v0 v0 v0 v9 v10 v4 v7 v5 v8 v6
+            \\  ret v11
+        , &.{@intFromPtr(gf.ptr(*const anyopaque))});
+        defer f.deinit();
+        var cb = CodeBuffer.init(t.allocator);
+        defer cb.deinit();
+        const fun = try compileFor(&f, &cb, sp);
+        defer fun.release();
+        const p = fun.ptr(*const fn (i64, f64) callconv(.c) f64);
+        try t.expectEqual(q(1, 0.5, 1, 1.25, 1, 1, 1, 1, 1, 9, 11, 4.0, 32.0, 8.0, 64.0, 2.5), p(1, 1.25));
+    }
+}
+
+fn fsum(a: f32, b: f32, c: f32, d: f32, e: f32, f: f32, g: f32, h: f32, i: f32, j: f64, k: f32, n: i64) callconv(.c) f64 {
+    return @as(f64, a + b + c + d + e + f + g + h) + @as(f64, i) * 10 + j * 100 + @as(f64, k) * 1000 + @as(f64, @floatFromInt(n)) * 10000;
+}
+
+test "abi: f32 and f64 stack arguments (packed on Apple AArch64)" {
+    if (!can_run) return error.SkipZigTest;
+    for ([_]Spill{ .regs, .spill }) |sp| {
+        var g = try ir.parse(t.allocator,
+            \\func fs 12 f32 f32 f32 f32 f32 f32 f32 f32 f32 f64 f32 i64 -> f64
+            \\e:
+            \\  v12 = add.f32 v0 v1
+            \\  v13 = add.f32 v12 v2
+            \\  v14 = add.f32 v13 v3
+            \\  v15 = add.f32 v14 v4
+            \\  v16 = add.f32 v15 v5
+            \\  v17 = add.f32 v16 v6
+            \\  v18 = add.f32 v17 v7
+            \\  v19 = cvt.f64.f32 v18
+            \\  v20 = fconst.f64 10.0
+            \\  v21 = cvt.f64.f32 v8
+            \\  v22 = mul.f64 v21 v20
+            \\  v23 = add.f64 v19 v22
+            \\  v24 = mul.f64 v20 v20
+            \\  v25 = mul.f64 v9 v24
+            \\  v26 = add.f64 v23 v25
+            \\  v27 = mul.f64 v24 v20
+            \\  v28 = cvt.f64.f32 v10
+            \\  v29 = mul.f64 v28 v27
+            \\  v30 = add.f64 v26 v29
+            \\  v31 = mul.f64 v27 v20
+            \\  v32 = cvt.f64.i64 v11
+            \\  v33 = mul.f64 v32 v31
+            \\  v34 = add.f64 v30 v33
+            \\  ret v34
+        );
+        defer g.deinit();
+        var gcb = CodeBuffer.init(t.allocator);
+        defer gcb.deinit();
+        const gf = try compileFor(&g, &gcb, sp);
+        defer gf.release();
+        const q = gf.ptr(*const @TypeOf(fsum));
+        try t.expectEqual(fsum(1, 2, 3, 4, 5, 6, 7, 8, 0.5, 0.25, 3, 7), q(1, 2, 3, 4, 5, 6, 7, 8, 0.5, 0.25, 3, 7));
+        var f = try parseWith(
+            \\func callfs 2 f32 i64 -> f64
+            \\e:
+            \\  v2 = fconst.f64 0.25
+            \\  v3 = fconst.f32 3.0
+            \\  v4 = call.f64 @0 v0 v0 v0 v0 v0 v0 v0 v0 v0 v2 v3 v1
+            \\  ret v4
+        , &.{@intFromPtr(&fsum)});
+        defer f.deinit();
+        var cb = CodeBuffer.init(t.allocator);
+        defer cb.deinit();
+        const fun = try compileFor(&f, &cb, sp);
+        defer fun.release();
+        const p = fun.ptr(*const fn (f32, i64) callconv(.c) f64);
+        try t.expectEqual(fsum(1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 0.25, 3, -4), p(1.5, -4));
+    }
+}
+
+test "abi: text round-trip and verification of the call extensions" {
+    const src =
+        \\func g 3 i64 f64 i64 -> i64 f64 sret
+        \\e:
+        \\  v3, v4 = call.i64.f64 *v2 sret v0 v1
+        \\  v5 = call.f32 @ext sret v0 v3
+        \\  ret2 v3 v4
+    ;
+    var f = try ir.parse(t.allocator, src);
+    defer f.deinit();
+    try t.expect(f.needsObject());
+    try t.expect(f.sret_param);
+    try t.expectEqual(ir.Type.f64, f.ret2_ty.?);
+    const c = f.blocks.items[0].ops.items[0].call;
+    try t.expect(c.indirect and c.sret and c.dst2 == 4);
+    try t.expectEqual(@as(usize, 2), c.params().len);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(t.allocator);
+    try f.print(t.allocator, &out);
+    var g = try ir.parse(t.allocator, out.items);
+    defer g.deinit();
+    var out2: std.ArrayList(u8) = .empty;
+    defer out2.deinit(t.allocator);
+    try g.print(t.allocator, &out2);
+    try t.expectEqualStrings(out.items, out2.items);
+    const types = try g.typeCheck(t.allocator);
+    defer t.allocator.free(types);
+    try t.expectEqual(ir.Type.f64, types[4]);
+    // `ret` in a pair function, `ret2` in a single one, a pair without its types, a vector
+    // second result.
+    for ([_][]const u8{
+        "func f 1 -> i64 i64\ne:\n  ret v0\n",
+        "func f 1\ne:\n  ret2 v0 v0\n",
+    }) |bad| {
+        var h = try ir.parse(t.allocator, bad);
+        defer h.deinit();
+        try t.expectError(error.ArgCountMismatch, h.verify());
+    }
+    try t.expectError(error.Syntax, ir.parse(t.allocator, "func f 1\ne:\n  v1, v2 = call @x v0\n  ret v1\n"));
+    try t.expectError(error.Syntax, ir.parse(t.allocator, "func f 1\ne:\n  v1, v2 = const 1\n  ret v1\n"));
+    var vec = try ir.parse(t.allocator, "func f 1\ne:\n  v1, v2 = call.i64.v2i64 *v0\n  ret v1\n");
+    defer vec.deinit();
+    try t.expectError(error.TypeMismatch, vec.typeCheck(t.allocator));
+}

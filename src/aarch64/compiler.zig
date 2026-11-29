@@ -33,6 +33,7 @@ const imm = @import("a64.zig");
 const ir = @import("../core/ir.zig");
 const ra = @import("../core/regalloc.zig");
 const rc = @import("../core/reg_classes.zig");
+const abi = @import("../core/abi.zig");
 const CodeBuffer = @import("../core/code_buffer.zig").CodeBuffer;
 const RelocKind = @import("../core/code_buffer.zig").RelocKind;
 const X = a64.X;
@@ -70,6 +71,9 @@ pub const Options = struct {
     allocatable: ra.RegMask = allocatable,
     /// Restrict the FP allocatable set (spill stress tests); masked with `fp_allocatable`.
     fp_allocatable: ra.RegMask = fp_allocatable,
+    /// Apple's AAPCS64 variant (stack arguments packed by size, `abi.Conv.apple_arm64`):
+    /// the host's by default, the object format's for object files.
+    apple: bool = @import("builtin").os.tag.isDarwin(),
 };
 
 pub const Stats = struct { spills: u32 = 0, slots: u32 = 0 };
@@ -644,6 +648,10 @@ inline fn analyze(o: *const ir.Op, an: *Analysis, ctx: anytype) ra.Error!u8 {
             for (x.args) |v| if (c.cheap(v) == null) try U.typed(needs, ctx, v, an.types[v]);
             try ctx.defAs(x.dst, x.ret_ty != .i64);
             c.set(x.dst, null);
+            if (x.dst2 != ir.no_vreg) {
+                try ctx.defAs(x.dst2, x.ret2_ty != .i64);
+                c.set(x.dst2, null);
+            }
         },
         inline .slot, .addr => |x| {
             try ctx.defAs(x.dst, false);
@@ -652,6 +660,18 @@ inline fn analyze(o: *const ir.Op, an: *Analysis, ctx: anytype) ra.Error!u8 {
         .ret => |v| if (c.get(v) == null) {
             try U.typed(needs, ctx, v, an.types[v]);
             return 1;
+        },
+        .ret2 => |x| {
+            var m: u8 = 0;
+            if (c.get(x.a) == null) {
+                try U.typed(needs, ctx, x.a, an.types[x.a]);
+                m |= 1;
+            }
+            if (c.get(x.b) == null) {
+                try U.typed(needs, ctx, x.b, an.types[x.b]);
+                m |= 2;
+            }
+            return m;
         },
         inline .typed, .fcmp => |x, tag| {
             if (tag == .typed and x.ty.isVector() and (x.op == .min or x.op == .max)) an.vminmax = true;
@@ -686,6 +706,10 @@ inline fn forUses(o: *const ir.Op, ctx: anytype) void {
         inline .copy, .cvt, .splat, .extract => |x| ctx.use(x.src),
         .load => |x| ctx.use(x.base),
         .ret => |v| ctx.use(v),
+        .ret2 => |x| {
+            ctx.use(x.a);
+            ctx.use(x.b);
+        },
         .store => |x| {
             ctx.use(x.base);
             ctx.use(x.src);
@@ -844,8 +868,13 @@ fn Source(comptime class: ?rc.Class) type {
                     .call => |x| {
                         for (x.args) |v| if (rc.classOf(types[v]) == .fp) try collector.use(v);
                         if (x.ret_ty != .i64 and needs[x.dst]) try collector.def(x.dst);
+                        if (x.dst2 != ir.no_vreg and x.ret2_ty != .i64 and needs[x.dst2]) try collector.def(x.dst2);
                     },
                     .ret => |v| if (rc.classOf(types[v]) == .fp) try collector.use(v),
+                    .ret2 => |x| {
+                        if (m & 1 != 0 and rc.classOf(types[x.a]) == .fp) try collector.use(x.a);
+                        if (m & 2 != 0 and rc.classOf(types[x.b]) == .fp) try collector.use(x.b);
+                    },
                     .fconst => |x| if (needs[x.dst]) try collector.def(x.dst),
                     // (A copy of a never-defined vreg may cross the classes.)
                     .copy => |x| if (needs[x.dst]) {
@@ -1154,6 +1183,64 @@ fn Emitter(comptime Asm: type) type {
             try e.movImm(s0, x.addr);
             try e.w(enc.blr(s0));
         }
+        /// Which known values `regMoves` materializes: `cheap` ones (a call: the analysis gave
+        /// the others registers) or `any` (`ret`).
+        const Fold = enum { cheap, any };
+        /// Moves `vs[i]` into the registers `places[i]` (`.stack` places are skipped): the
+        /// register sources by parallel moves (x16 and fs0 break cycles), then the known,
+        /// spilled and never-written values. Slot loads leave x8 alone (an indirect-result
+        /// destination).
+        fn regMoves(e: *const Self, cs: *const Consts, vs: []const ir.VReg, places: []const abi.Place, comptime fold: Fold) !void {
+            var md: [CC.args.len + 1]u5 = undefined;
+            var ms: [CC.args.len + 1]u5 = undefined;
+            var nm: usize = 0;
+            var fd: [fp_args]u5 = undefined;
+            var fsr: [fp_args]u5 = undefined;
+            var nfm: usize = 0;
+            for (vs, places) |v, p| switch (p) {
+                .gp => |r| if (known(cs, v, fold) == null and e.locs[v] == .reg) {
+                    md[nm] = @intCast(r);
+                    ms[nm] = @intCast(e.locs[v].reg);
+                    nm += 1;
+                },
+                .fp => |r| if (e.flocs[v] == .reg) {
+                    fd[nfm] = @intCast(r);
+                    fsr[nfm] = @intCast(e.flocs[v].reg);
+                    nfm += 1;
+                },
+                .stack => {},
+            };
+            try e.parallelMove(md[0..nm], ms[0..nm]);
+            try e.fparallelMove(fd[0..nfm], fsr[0..nfm]);
+            for (vs, places) |v, p| switch (p) {
+                .gp => |r| {
+                    const d: u5 = @intCast(r);
+                    if (known(cs, v, fold)) |k| {
+                        try e.movImm(d, @bitCast(k));
+                    } else switch (e.locs[v]) {
+                        .reg => {},
+                        .stack => |k| try e.ldNear(.x, d, e.gslot(k)),
+                        .none => try e.w(enc.movw(enc.movz, d, 0, 0)),
+                    }
+                },
+                .fp => |r| switch (e.flocs[v]) {
+                    .reg => {},
+                    .stack => |k| if (e.qspill) try e.ldNear(.q, @intCast(r), e.fslot(k)) else try e.ldNear(.d, @intCast(r), e.fslot(k)),
+                    .none => try e.w(enc.moviZero(@intCast(r))),
+                },
+                .stack => {},
+            };
+        }
+        inline fn known(cs: *const Consts, v: ir.VReg, comptime fold: Fold) ?i64 {
+            return if (fold == .any) cs.get(v) else cs.cheap(v);
+        }
+        /// ldr `rt`, [sp + off] without x8: an offset out of the scaled range goes through x16.
+        fn ldNear(e: *const Self, comptime k: enc.Mem, rt: u5, off: i64) !void {
+            const sh = comptime @ctz(enc.memSize(k));
+            if (off <= 4095 << sh) return e.w(enc.ldstImm(true, k, rt, spr, @intCast(off >> sh)));
+            try e.addSp(s0, @intCast(off));
+            try e.w(enc.ldstImm(true, k, rt, s0, 0));
+        }
         /// d = sp + off (`off` < 2^24: two `add` immediates, the high one shifted by 12).
         fn addSp(e: *const Self, d: u5, off: u32) !void {
             const imm12_bits = 12;
@@ -1214,12 +1301,41 @@ fn Emitter(comptime Asm: type) type {
 /// FP argument registers (v0..v7, AAPCS64).
 const fp_args = 8;
 
-/// A call with a float argument or result (registers only, GP and FP counted apart).
+/// A call with a float argument or result, or an object-code call (indirect callee, pair
+/// result, indirect result): its arguments are placed by `abi.place` (`callPlaces`).
 fn typedCall(types: []const ir.Type, x: anytype) bool {
-    if (x.ret_ty != .i64) return true;
+    if (x.ret_ty != .i64 or x.extended()) return true;
     for (x.args) |v| if (rc.classOf(types[v]) == .fp) return true;
     return false;
 }
+
+fn conv(opts: Options) abi.Conv {
+    return if (opts.apple) abi.Conv.apple_arm64 else abi.Conv.aapcs64;
+}
+
+/// Places the arguments of typed call `x`: `places[i]` for `x.params()[i]`; an indirect
+/// result address goes to x8. Returns the size of the stack argument area.
+fn callPlaces(cv: abi.Conv, types: []const ir.Type, x: anytype, places: *[ir.max_args]abi.Place) u32 {
+    const ps = x.params();
+    var tys: [ir.max_args]ir.Type = undefined;
+    for (ps, 0..) |v, i| tys[i] = types[v];
+    const first: usize = @intFromBool(x.sret);
+    if (x.sret) places[0] = .{ .gp = s2 };
+    return abi.place(cv, tys[first..ps.len], places[first..]);
+}
+
+/// Places the parameters of `f` (`places.len == f.params`), as `callPlaces`.
+fn paramPlaces(cv: abi.Conv, f: *const ir.Func, places: []abi.Place) void {
+    var tys: [ir.max_args]ir.Type = undefined;
+    for (0..f.params) |i| tys[i] = f.paramType(i);
+    const first: usize = @intFromBool(f.sret_param);
+    if (f.sret_param) places[0] = .{ .gp = s2 };
+    _ = abi.place(cv, tys[first..f.params], places[first..]);
+}
+
+/// Words of an `abi.Place`d call or `ret2` beyond the 12 per argument of an untyped call
+/// (code size bounds for branch ranges): a spilled stack argument or a far slot load.
+const typed_call_words = 16;
 
 pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: Options) !Stats {
     var scratch_bytes: [2048]u8 = undefined;
@@ -1244,6 +1360,9 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
     // ---- pass 0: calls, code size bounds, function-wide constants ----
     var has_call = false;
     var out_args: u32 = 0;
+    // Stack argument area of the typed calls (bytes).
+    var out_bytes: u32 = 0;
+    const cv = conv(opts);
     var has_vec = false;
     var has_fp = false;
     for (types) |tp| {
@@ -1264,30 +1383,18 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
             total +|= 12 *| @as(u32, @intCast(x.args.len));
             has_call = true;
             if (typedCall(types, x)) {
-                // Float arguments: every argument in a register (no stack arguments).
-                var ng: usize = 0;
-                for (x.args) |v| ng += @intFromBool(rc.classOf(types[v]) == .gp);
-                if (ng > CC.args.len or x.args.len - ng > fp_args) return error.TooManyArgs;
+                var places: [ir.max_args]abi.Place = undefined;
+                out_bytes = @max(out_bytes, callPlaces(cv, types, x, &places));
+                total +|= typed_call_words *| @as(u32, @intCast(x.args.len + 1));
             } else out_args = @max(out_args, @as(u32, @intCast(x.args.len -| CC.args.len)));
+        } else if (o.* == .ret2) {
+            total +|= typed_call_words;
         };
     }
     pre[nb] = total;
-    // Argument register of each parameter (GP and FP counted separately); typed signatures
-    // take register parameters only.
-    const preg = try A.alloc(u5, f.params);
-    {
-        var ng: u5 = 0;
-        var nf: u5 = 0;
-        for (preg, 0..) |*r, i| if (rc.classOf(f.paramType(i)) == .fp) {
-            if (nf == fp_args) return error.TooManyParams;
-            r.* = nf;
-            nf += 1;
-        } else {
-            if (ng == CC.args.len and f.param_types.len != 0) return error.TooManyParams;
-            r.* = if (ng < CC.args.len) ng else 0;
-            ng +|= 1;
-        };
-    }
+    // Where each parameter arrives (GP and FP registers counted separately, then the stack).
+    const pplace = try A.alloc(abi.Place, f.params);
+    paramPlaces(cv, f, pplace);
     const slot_offs = try A.alloc(u32, f.slots.items.len);
     const slot_area = ir.slotOffsets(f, slot_offs);
     var an: Analysis = .{
@@ -1328,9 +1435,15 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
             const ndefs = try A.alloc(u8, nv);
             @memset(ndefs, 0);
             count: for (f.blocks.items) |blk| for (blk.ops.items) |*o| {
+                if (o.* == .call and o.call.dst2 != ir.no_vreg and an.cs.gen[o.call.dst2] == global) {
+                    // A second result redefines the candidate.
+                    an.cs.gen[o.call.dst2] = 0;
+                    live -= 1;
+                    if (live == 0) break :count;
+                }
                 const d = switch (o.*) {
                     inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract, .slot, .addr => |x| x.dst,
-                    .store, .br, .cbr, .bra, .cbra, .ret => continue,
+                    .store, .br, .cbr, .bra, .cbra, .ret, .ret2 => continue,
                 };
                 if (an.cs.gen[d] != global) continue;
                 ndefs[d] += 1;
@@ -1349,7 +1462,10 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
     var fixed: []const ?u8 = &.{};
     if (!has_call) {
         const fx = try A.alloc(?u8, if (f.param_types.len != 0) @min(f.params, nv) else @min(f.params, CC.args.len, nv));
-        for (fx, 0..) |*x, i| x.* = if (rc.classOf(f.paramType(i)) == .gp and gmask & (@as(ra.RegMask, 1) << preg[i]) != 0) preg[i] else null;
+        for (fx, 0..) |*x, i| x.* = switch (pplace[i]) {
+            .gp => |r| if (gmask & (@as(ra.RegMask, 1) << @intCast(r)) != 0) r else null,
+            else => null,
+        };
         fixed = fx;
     }
     const blocks = try buildBlocks(A, f);
@@ -1412,7 +1528,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
     };
     const saved = saved_buf[0..nsaved];
     const fsz: u32 = if (has_vec) 16 else 8;
-    const out: u32 = std.mem.alignForward(u32, 8 * out_args, 16);
+    const out: u32 = std.mem.alignForward(u32, @max(8 * out_args, out_bytes), abi.stack_align);
     const fbase: u32 = std.mem.alignForward(u32, out + 8 * gslots, fsz);
     // Frame slots (`slot` ops) above the spill slots, at `sbase` (16-aligned, like sp).
     const sbase: u64 = std.mem.alignForward(u64, @as(u64, fbase) + @as(u64, fsz) * fslots, ir.max_slot_align);
@@ -1461,52 +1577,57 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
     };
 
     // ---- parameters ----
-    if (f.param_types.len != 0) {
-        // Typed signature: register parameters only (checked above), GP and FP apart.
-        var md: [CC.args.len]u5 = undefined;
-        var ms: [CC.args.len]u5 = undefined;
+    {
+        // The indirect-result address leaves x8 first (far slot accesses use x8).
+        if (f.sret_param) try a.word(enc.mov(s1, s2));
+        var md: [CC.args.len + 1]u5 = undefined;
+        var ms: [CC.args.len + 1]u5 = undefined;
         var nm: usize = 0;
         var fd: [fp_args]u5 = undefined;
         var fsr: [fp_args]u5 = undefined;
         var nfm: usize = 0;
-        for (0..f.params) |i| if (rc.classOf(f.paramType(i)) == .fp) switch (flocs[i]) {
-            .stack => |k| try e.fslotAccess(false, preg[i], k),
-            .reg => |r| {
-                fd[nfm] = @intCast(r);
-                fsr[nfm] = preg[i];
-                nfm += 1;
+        for (pplace, 0..) |p, i| switch (p) {
+            .fp => |q| switch (flocs[i]) {
+                .stack => |k| try e.fslotAccess(false, @intCast(q), k),
+                .reg => |r| {
+                    fd[nfm] = @intCast(r);
+                    fsr[nfm] = @intCast(q);
+                    nfm += 1;
+                },
+                .none => {},
             },
-            .none => {},
-        } else switch (res.locs[i]) {
-            .stack => |k| try e.mem(false, .x, preg[i], spr, e.gslot(k)),
-            .reg => |r| {
-                md[nm] = @intCast(r);
-                ms[nm] = preg[i];
-                nm += 1;
+            .gp => |q0| {
+                const q: u5 = if (q0 == s2) s1 else @intCast(q0);
+                switch (res.locs[i]) {
+                    .stack => |k| try e.mem(false, .x, q, spr, e.gslot(k)),
+                    .reg => |r| {
+                        md[nm] = @intCast(r);
+                        ms[nm] = q;
+                        nm += 1;
+                    },
+                    .none => {},
+                }
             },
-            .none => {},
+            .stack => {},
         };
         try e.parallelMove(md[0..nm], ms[0..nm]);
         try e.fparallelMove(fd[0..nfm], fsr[0..nfm]);
-    } else {
-        const nreg = @min(f.params, CC.args.len);
-        var md: [CC.args.len]u5 = undefined;
-        var ms: [CC.args.len]u5 = undefined;
-        var nm: usize = 0;
-        for (0..nreg) |i| switch (res.locs[i]) {
-            .stack => |k| try e.mem(false, .x, @intCast(i), spr, e.gslot(k)),
-            .reg => |r| {
-                md[nm] = @intCast(r);
-                ms[nm] = @intCast(i);
-                nm += 1;
-            },
-            .none => {},
-        };
-        try e.parallelMove(md[0..nm], ms[0..nm]);
-        for (@min(f.params, CC.args.len)..f.params) |i| {
-            const base: u5 = if (frameless) spr else 29;
-            const off: i64 = @as(i64, if (frameless) 0 else 16) + 8 * @as(i64, @intCast(i - CC.args.len));
-            switch (res.locs[i]) {
+        // Stack parameters, above the frame record (or at sp in a frameless function).
+        const base: u5 = if (frameless) spr else 29;
+        const above: i64 = if (frameless) 0 else 16;
+        for (pplace, 0..) |p, i| if (p == .stack) {
+            const off = above + p.stack;
+            if (rc.classOf(f.paramType(i)) == .fp) {
+                const single = f.paramType(i) == .f32;
+                switch (flocs[i]) {
+                    .reg => |r| if (single) try e.mem(true, .s, @intCast(r), base, off) else try e.mem(true, .d, @intCast(r), base, off),
+                    .stack => |k| {
+                        if (single) try e.mem(true, .s, fs0, base, off) else try e.mem(true, .d, fs0, base, off);
+                        try e.fslotAccess(false, fs0, k);
+                    },
+                    .none => {},
+                }
+            } else switch (res.locs[i]) {
                 .reg => |r| try e.mem(true, .x, @intCast(r), base, off),
                 .stack => |k| {
                     try e.mem(true, .x, s0, base, off);
@@ -1514,7 +1635,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                 },
                 .none => {},
             }
-        }
+        };
     }
     // Values read before any def on some path are 0 (IR semantics, as in `ir.interpret`).
     for (res.entry_undef) |v| try e.put(v, zr);
@@ -1678,56 +1799,55 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                     }
                 },
                 .call => |x| if (typedCall(types, x)) {
-                    // Float arguments or result: registers only (GP and FP counted apart).
-                    var md: [CC.args.len]u5 = undefined;
-                    var ms: [CC.args.len]u5 = undefined;
-                    var nm: usize = 0;
-                    var fd: [fp_args]u5 = undefined;
-                    var fsr: [fp_args]u5 = undefined;
-                    var nfm: usize = 0;
-                    var gi: u5 = 0;
-                    var fi: u5 = 0;
-                    for (x.args) |v| if (rc.classOf(types[v]) == .fp) {
-                        if (flocs[v] == .reg) {
-                            fd[nfm] = fi;
-                            fsr[nfm] = @intCast(flocs[v].reg);
-                            nfm += 1;
+                    // `abi.place`d arguments: stack arguments first (they read sources through
+                    // x16 and x8), the callee address into x17, then the argument registers
+                    // (x8 last: an indirect-result address).
+                    var places: [ir.max_args]abi.Place = undefined;
+                    _ = callPlaces(cv, types, x, &places);
+                    const ps = x.params();
+                    for (ps, places[0..ps.len]) |v, p| if (p == .stack) {
+                        if (rc.classOf(types[v]) == .fp) {
+                            const r = try e.fget(v, fs0);
+                            if (types[v] == .f32) try e.mem(false, .s, r, spr, p.stack) else try e.mem(false, .d, r, spr, p.stack);
+                        } else {
+                            const r: u5 = if (cs.cheap(v)) |k| blk: {
+                                if (k == 0) break :blk zr;
+                                try e.movImm(s0, @bitCast(k));
+                                break :blk s0;
+                            } else try e.get(v, s0, true);
+                            try e.mem(false, .x, r, spr, p.stack);
                         }
-                        fi += 1;
-                    } else {
-                        if (cs.cheap(v) == null and res.locs[v] == .reg) {
-                            md[nm] = gi;
-                            ms[nm] = @intCast(res.locs[v].reg);
-                            nm += 1;
-                        }
-                        gi += 1;
                     };
-                    try e.parallelMove(md[0..nm], ms[0..nm]);
-                    try e.fparallelMove(fd[0..nfm], fsr[0..nfm]);
-                    gi = 0;
-                    fi = 0;
-                    for (x.args) |v| if (rc.classOf(types[v]) == .fp) {
-                        switch (flocs[v]) {
-                            .reg => {},
-                            .stack => |k| try e.fslotAccess(true, fi, k),
-                            .none => try e.w(enc.moviZero(fi)),
-                        }
-                        fi += 1;
-                    } else {
+                    if (x.indirect) {
+                        const v = x.args[0];
                         if (cs.cheap(v)) |k| {
-                            try e.movImm(gi, @bitCast(k));
-                        } else switch (res.locs[v]) {
-                            .reg => {},
-                            .stack => |k| try e.mem(true, .x, gi, spr, e.gslot(k)),
-                            .none => try e.w(enc.movw(enc.movz, gi, 0, 0)),
+                            try e.movImm(s1, @bitCast(k));
+                        } else {
+                            const r = try e.get(v, s1, false);
+                            if (r != s1) try e.w(enc.mov(s1, r));
                         }
-                        gi += 1;
+                    }
+                    try e.regMoves(cs, ps, places[0..ps.len], .cheap);
+                    if (x.indirect) try e.w(enc.blr(s1)) else try e.callTarget(x);
+                    // Results: the second one through a scratch register (the first one's
+                    // destination may be the second result register).
+                    const two = x.dst2 != ir.no_vreg and an.needs[x.dst2];
+                    const rp = abi.results(x.ret_ty, if (x.dst2 != ir.no_vreg) x.ret2_ty else null);
+                    if (two) switch (rp[1]) {
+                        .gp => |r| try e.w(enc.mov(s0, @intCast(r))),
+                        .fp => |r| try e.w(enc.movV(fs0, @intCast(r))),
+                        .stack => unreachable,
                     };
-                    try e.callTarget(x);
-                    if (an.needs[x.dst]) {
-                        if (x.ret_ty != .i64) try e.fput(x.dst, 0) else try e.put(x.dst, 0);
+                    if (an.needs[x.dst]) switch (rp[0]) {
+                        .gp => |r| try e.put(x.dst, @intCast(r)),
+                        .fp => |r| try e.fput(x.dst, @intCast(r)),
+                        .stack => unreachable,
+                    };
+                    if (two) {
+                        if (rp[1] == .gp) try e.put(x.dst2, s0) else try e.fput(x.dst2, fs0);
                     }
                     cs.set(x.dst, null);
+                    if (x.dst2 != ir.no_vreg) cs.set(x.dst2, null);
                 } else {
                     // Stack arguments first (x0..x7 still hold the register sources).
                     if (x.args.len > CC.args.len) for (x.args[CC.args.len..], 0..) |v, j| {
@@ -1787,6 +1907,18 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                             .zero => |q| .{ .cbz = .{ .nz = q.nz, .r = try e.get(q.v, s0, false) } },
                         };
                         try e.branch2(br, x.then, x.@"else");
+                    }
+                },
+                .ret2 => |x| {
+                    const rp = abi.results(types[x.a], types[x.b]);
+                    try e.regMoves(cs, &.{ x.a, x.b }, &rp, .any);
+                    if (bi + 1 == nb) {
+                        epilog_used = true; // falls through
+                    } else if (ep_words <= 3) {
+                        try Ep.emit(a, frameless, big, saved, n);
+                    } else {
+                        epilog_used = true;
+                        try a.b(labels[nb]);
                     }
                 },
                 .ret => |v| {

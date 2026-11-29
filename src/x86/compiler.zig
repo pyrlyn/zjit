@@ -164,7 +164,7 @@ pub fn lower(gpa: std.mem.Allocator, f0: *const ir.Func, b: *bld.Builder, opts: 
                 known[d] = if (o == .@"const") imm32(o.@"const".imm) else null;
             };
             switch (o) {
-                .slot, .addr => return error.UnsupportedType, // object code: AArch64 and x86-64 only
+                .slot, .addr, .ret2 => return error.UnsupportedType, // object code: AArch64 and x86-64 only
                 .@"const" => |c| switch (res.locs[c.dst]) {
                     .reg => |r| try b.emit(.movRI, .{ L.reg(r), imm32(c.imm) }),
                     else => {
