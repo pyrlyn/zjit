@@ -385,5 +385,5 @@ test "unwind: LSDA call-site tables" {
     out.clearRetainingCapacity();
     try writeLsda(&.{.{ .start = 8, .end = 12, .pad = 40, .catch_all = true }}, t.allocator, &out);
     // TType base: 1 + 1 + 4 + 2 + 8 bytes after its own field.
-    try t.expectEqualSlices(u8, &.{ 0xff, 0x00, 16, 0x01, 4, 8, 4, 40, 1, 1, 0 } ++ @as([8]u8, @splat(0)), out.items);
+    try t.expectEqualSlices(u8, &([_]u8{ 0xff, 0x00, 16, 0x01, 4, 8, 4, 40, 1, 1, 0 } ++ @as([8]u8, @splat(0))), out.items);
 }

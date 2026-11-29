@@ -998,7 +998,7 @@ test "object: Mach-O 64 relocatable layout (arm64 and x86-64)" {
         try t.expectEqual(@as(u32, macho.mh_object), std.mem.readInt(u32, o[12..16], .little));
         try t.expectEqual(@as(u32, 4), std.mem.readInt(u32, o[16..20], .little));
         // Symbol order: locals (msg, zeros), defined globals (main, table), undefined (puts).
-        const lc_symtab_at = macho.header_size + macho.segment_size + macho.section_size * num_sections + macho.build_version_size;
+        const lc_symtab_at = macho.header_size + macho.segment_size + macho.section_size * num_base_sections + macho.build_version_size;
         try t.expectEqual(@as(u32, macho.lc_symtab), std.mem.readInt(u32, o[lc_symtab_at..][0..4], .little));
         const symoff = std.mem.readInt(u32, o[lc_symtab_at + 8 ..][0..4], .little);
         const stroff = std.mem.readInt(u32, o[lc_symtab_at + 16 ..][0..4], .little);
@@ -1028,4 +1028,91 @@ test "object: duplicate definitions and bad relocations are refused" {
     try t.expectError(error.BadRelocation, m.addCode(g, .global, &.{ 0xE8, 0, 0 }, &.{.{ .at = 1, .kind = .x86_branch32, .sym = 0 }}, &.{f}));
     const h = try m.symbol("h");
     try t.expectError(error.UnsupportedRelocation, m.addCode(h, .global, &.{ 0, 0, 0, 0x94 }, &.{.{ .at = 0, .kind = .a64_call26, .sym = 0 }}, &.{f}));
+}
+
+const pad_src =
+    \\func guarded 2
+    \\personality @pers
+    \\e:
+    \\  v2 = call *v0 v1 unwind pad
+    \\  v3 = call *v0 v2
+    \\  ret v3
+    \\pad:
+    \\  v4 = landingpad.catch
+    \\  v5 = call @resume v4
+    \\  ret v5
+;
+
+/// Section header `name` of an ELF object: (offset, size, type).
+fn elfSection(o: []const u8, name: []const u8) ?struct { u64, u64, u32 } {
+    const shoff = std.mem.readInt(u64, o[40..48], .little);
+    const shnum = std.mem.readInt(u16, o[60..62], .little);
+    const shstrndx = std.mem.readInt(u16, o[62..64], .little);
+    const strs = std.mem.readInt(u64, o[shoff + @as(u64, shstrndx) * elf.shdr_size + 24 ..][0..8], .little);
+    for (0..shnum) |i| {
+        const h = o[shoff + i * elf.shdr_size ..][0..elf.shdr_size];
+        const n = std.mem.sliceTo(o[strs + std.mem.readInt(u32, h[0..4], .little) ..], 0);
+        if (std.mem.eql(u8, n, name)) return .{ std.mem.readInt(u64, h[24..32], .little), std.mem.readInt(u64, h[32..40], .little), std.mem.readInt(u32, h[4..8], .little) };
+    }
+    return null;
+}
+
+test "object: unwind tables and LSDAs (ELF)" {
+    for ([_]Arch{ .x86_64, .aarch64 }) |arch| {
+        var m = Module.init(t.allocator, .{ .format = .elf, .arch = arch });
+        defer m.deinit();
+        var f = try ir.parse(t.allocator, pad_src);
+        defer f.deinit();
+        try m.addFunc(t.allocator, &f, try m.symbol("guarded"), .global);
+        const o = try m.write(t.allocator);
+        defer t.allocator.free(o);
+        const eh = elfSection(o, ".eh_frame").?;
+        try t.expectEqual(@as(u32, if (arch == .x86_64) elf.sht_x86_64_unwind else elf.sht_progbits), eh[2]);
+        // One CIE ("zPLR") and one FDE, each padded to 8 bytes.
+        const sec = o[eh[0]..][0..eh[1]];
+        try t.expectEqualStrings("zPLR", std.mem.sliceTo(sec[9..], 0));
+        const cie_len = std.mem.readInt(u32, sec[0..4], .little) + 4;
+        try t.expect(cie_len % 8 == 0 and cie_len < sec.len);
+        try t.expectEqual(eh[1], cie_len + std.mem.readInt(u32, sec[cie_len..][0..4], .little) + 4);
+        // The CIE pointer of the FDE leads back to offset 0.
+        try t.expectEqual(cie_len + 4, std.mem.readInt(u32, sec[cie_len + 4 ..][0..4], .little));
+        try t.expect(elfSection(o, ".rela.eh_frame") != null);
+        // The LSDA: catch-all type table, two call sites (a pad, then none).
+        const lsda = elfSection(o, ".gcc_except_table").?;
+        const l = o[lsda[0]..][0..lsda[1]];
+        try t.expectEqual(unwind.eh_pe.omit, l[0]);
+        try t.expectEqual(unwind.eh_pe.absptr, l[1]);
+        try t.expectEqual(unwind.eh_pe.uleb128, l[3]);
+        // Three 4-byte records: the call with the pad, then the calls after it and in the pad.
+        try t.expectEqual(@as(u8, 12), l[4]);
+        try t.expect(l[7] != 0 and l[8] == 1); // pad, catch action
+        try t.expect(l[11] == 0 and l[12] == 0 and l[15] == 0 and l[16] == 0); // no pad, no action
+    }
+}
+
+test "object: compact unwind entries (Mach-O)" {
+    for ([_]Arch{ .x86_64, .aarch64 }) |arch| {
+        var m = Module.init(t.allocator, .{ .format = .macho, .arch = arch });
+        defer m.deinit();
+        var f = try ir.parse(t.allocator, pad_src);
+        defer f.deinit();
+        try m.addFunc(t.allocator, &f, try m.symbol("guarded"), .global);
+        var leaf = try ir.parse(t.allocator, "func leaf 1\ne:\n  ret v0\n");
+        defer leaf.deinit();
+        try m.addFunc(t.allocator, &leaf, try m.symbol("leaf"), .local);
+        const cu = m.bytes[@backingInt(SectionKind.compact_unwind)].items;
+        try t.expectEqual(@as(usize, 2 * Module.compact_entry), cu.len);
+        const enc0 = std.mem.readInt(u32, cu[12..16], .little);
+        const enc1 = std.mem.readInt(u32, cu[Module.compact_entry + 12 ..][0..4], .little);
+        try t.expect(enc0 & unwind.compact.has_lsda != 0);
+        try t.expectEqual(if (arch == .x86_64) unwind.compact.x64_stack_immd | 1 << unwind.compact.x64_size_shift else unwind.compact.a64_frameless, enc1);
+        // Function, personality and LSDA relocations of the first entry; the function only.
+        try t.expectEqual(@as(usize, 4), m.relocs[@backingInt(SectionKind.compact_unwind)].items.len);
+        const o = try m.write(t.allocator);
+        defer t.allocator.free(o);
+        try t.expect(std.mem.indexOf(u8, o, "__compact_unwind") != null);
+        try t.expect(std.mem.indexOf(u8, o, "__gcc_except_tab") != null);
+        // No ELF unwind sections in a Mach-O object.
+        try t.expect(std.mem.indexOf(u8, o, "__eh_frame") == null);
+    }
 }

@@ -2278,3 +2278,85 @@ test "ir: block parameters beyond max_args (SSA joins with many live values)" {
     defer reparsed.deinit();
     try t.expectEqual(@as(i64, 4), try interpret(&reparsed, &.{5}, 100_000));
 }
+
+test "ir: landing pads - text, verify, live-in check" {
+    const src =
+        \\func f 1
+        \\slot 8 8
+        \\personality @pers
+        \\e:
+        \\  v1 = call @g v0 unwind pad
+        \\  ret v1
+        \\pad:
+        \\  v2 = landingpad.catch
+        \\  v3 = call @resume v2
+        \\  br e2
+        \\e2:
+        \\  v4 = landingpad
+        \\  ret v4
+        \\
+    ;
+    var f = try parse(t.allocator, src);
+    defer f.deinit();
+    // `e2` starts with a landingpad but is a branch target.
+    try t.expectError(error.BadPad, f.verify());
+    var g = try parse(t.allocator,
+        \\func f 1
+        \\personality @pers
+        \\e:
+        \\  v1 = call @g v0 unwind pad
+        \\  ret v1
+        \\pad:
+        \\  v2 = landingpad
+        \\  v3 = call @resume v2
+        \\  ret v3
+        \\
+    );
+    defer g.deinit();
+    try g.verify();
+    try t.expect(g.needsObject() and g.hasPads());
+    try g.checkPads(t.allocator);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(t.allocator);
+    try g.print(t.allocator, &out);
+    try t.expectEqualStrings(
+        \\func f 1
+        \\personality @pers
+        \\e:
+        \\  v1 = call @g v0 unwind pad
+        \\  ret v1
+        \\pad:
+        \\  v2 = landingpad
+        \\  v3 = call @resume v2
+        \\  ret v3
+        \\
+    , out.items);
+    try t.expectError(error.Unsupported, interpret(&g, &.{1}, 100));
+    // v0 read in the pad: live into it.
+    var h = try parse(t.allocator,
+        \\func f 1
+        \\personality @pers
+        \\e:
+        \\  v1 = call @g v0 unwind pad
+        \\  ret v1
+        \\pad:
+        \\  v2 = landingpad
+        \\  ret v0
+        \\
+    );
+    defer h.deinit();
+    try h.verify();
+    try t.expectError(error.PadLiveIn, h.checkPads(t.allocator));
+    // A pad without a personality, a landingpad not first, in the entry block.
+    for ([_][]const u8{
+        "func f 1\ne:\n  v1 = call @g v0 unwind p\n  ret v1\np:\n  v2 = landingpad\n  ret v2\n",
+        "func f 1\npersonality @p\ne:\n  v1 = call @g v0 unwind p\n  ret v1\np:\n  v3 = const 1\n  v2 = landingpad\n  ret v2\n",
+        "func f 1\npersonality @p\ne:\n  v2 = landingpad\n  ret v2\n",
+    }) |s| {
+        var k = try parse(t.allocator, s);
+        defer k.deinit();
+        try t.expectError(error.BadPad, k.verify());
+    }
+    try t.expectError(error.UnknownLabel, parse(t.allocator, "func f 1\ne:\n  v1 = call @g v0 unwind nowhere\n  ret v1\n"));
+    try t.expectError(error.Syntax, parse(t.allocator, "func f 1\ne:\n  v1 = landingpad.cleanup\n  ret v1\n"));
+}

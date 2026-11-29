@@ -656,7 +656,7 @@ fn lowerInto(backing: std.mem.Allocator, f0: *const ir.Func, b: anytype, opts: O
     for (saved.items, 0..) |r, i| {
         try b.emit(.push, .{r});
         // Pushed below rbp: CFA - 16 - 8 (i + 1).
-        if (s.uw) |u| u.frame.save(.{ .reg = unwind.dwarf.x64(@backingInt(r)), .cfa_off = @intCast(2 * slot_bytes + slot_bytes * i), .at = s.here() });
+        if (s.uw) |u| u.frame.save(.{ .reg = unwind.dwarf.x64(@backingInt(r)), .cfa_off = @intCast(2 * slot_bytes + slot_bytes * (i + 1)), .at = s.here() });
     }
     if (adj != 0) try b.emit(.subRI, .{ .rsp, @intCast(adj) });
     if (f.param_types.len != 0) try s.typedParams() else try s.params(f.params);

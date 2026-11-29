@@ -104,8 +104,8 @@ fn analyze(gpa: std.mem.Allocator, g: *const ir.Func) std.mem.Allocator.Error!?C
     g.verify() catch return null;
     // A pair or an indirect result has no single value to copy at the call site, and the
     // passes do not optimize object-code calls (`ir.Func.needsObject`).
-    if (g.ret2_ty != null or g.sret_param) return null;
-    for (g.blocks.items) |b| for (b.ops.items) |o| if (o == .call and o.call.extended()) return null;
+    if (g.ret2_ty != null or g.sret_param or g.personality != ir.no_sym) return null;
+    for (g.blocks.items) |b| for (b.ops.items) |o| if ((o == .call and (o.call.extended() or o.call.unwind != ir.no_block)) or o == .landingpad) return null;
     const types = g.typeCheck(gpa) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.TypeMismatch => return null,
@@ -304,7 +304,7 @@ fn mapped(a: std.mem.Allocator, vs: []const ir.VReg, m: []const ir.VReg) std.mem
 fn cloneOp(a: std.mem.Allocator, op: ir.Op, m: []const ir.VReg, base: u32) std.mem.Allocator.Error!ir.Op {
     var o = op;
     switch (o) {
-        .@"const", .fconst, .slot, .addr => {},
+        .@"const", .fconst, .slot, .addr, .landingpad => {},
         inline .copy, .cvt, .splat, .extract => |*x| x.src = m[x.src],
         inline .arith, .typed, .fcmp => |*x| {
             x.a = m[x.a];

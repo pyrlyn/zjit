@@ -314,6 +314,9 @@ pub fn build(b: *std.Build) void {
             run_gen.addArgs(&.{ o.format, o.arch });
             const m = b.createModule(.{ .target = rt, .optimize = .Debug, .link_libc = true });
             m.addCSourceFile(.{ .file = b.path("tests/objects/main.c"), .flags = &.{ "-std=c11", "-Wall", "-Werror" } });
+            // Optimized: the C++ frames keep values in callee-saved registers across throws.
+            m.addCSourceFile(.{ .file = b.path("tests/objects/unwind.cpp"), .flags = &.{ "-std=c++17", "-O2", "-Wall", "-Werror" } });
+            m.link_libcpp = true;
             m.addObjectFile(obj);
             const exe = b.addExecutable(.{ .name = b.fmt("objtest-{s}-{s}", .{ o.format, o.arch }), .root_module = m });
             const native = rt.result.cpu.arch == host.cpu.arch and darwin == host.os.tag.isDarwin();

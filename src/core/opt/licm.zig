@@ -735,7 +735,7 @@ fn strictExec(f: *const ir.Func, input: i64, max_steps: usize, s: *Strict) !i64 
                     for (0..x.ty.lanes()) |l| v = ir.setLane(x.ty, v, @intCast(l), regs[x.src]);
                     regs[x.dst] = v;
                 },
-                .slot, .addr => unreachable, // test programs use neither
+                .slot, .addr, .landingpad => unreachable, // test programs use neither
                 .extract => |x| regs[x.dst] = ir.getLane(x.ty, regs[x.src], x.lane),
                 .br => |to| {
                     b = to;

@@ -195,7 +195,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
         done += blk.ops.items.len;
         try a.bind(labels[bi]);
         for (blk.ops.items) |*o| switch (o.*) {
-            .slot, .addr, .ret2 => return error.UnsupportedType, // object code: AArch64 and x86-64 only
+            .slot, .addr, .ret2, .landingpad => return error.UnsupportedType, // object code: AArch64 and x86-64 only
             .@"const" => |c| switch (res.locs[c.dst]) {
                 .reg => |r| try a.li(L.reg(r), c.imm),
                 else => {

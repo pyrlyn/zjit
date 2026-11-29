@@ -39,8 +39,8 @@ Done and merged:
 5. bc2jit / KXBC: calls, floats, more than four arguments; the ZKotlin side that emits KXBC is a
    separate change.
 6. Other architectures (MIPS, PowerPC64, LoongArch64, Wasm, AArch32) only if needed.
-7. Object files: DWARF line tables, unwind tables (`.eh_frame`, compact unwind), stack-passed
-   typed arguments, COFF.
+7. Object files: DWARF line tables, COFF (unwind tables, landing pads, indirect calls, pair
+   and indirect results and stack-passed typed arguments are done: docs/OBJECT_FILES.md).
 
 | Topic | Detailed plan |
 |---|---|
