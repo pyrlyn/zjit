@@ -375,7 +375,7 @@ pub fn countOps(f: *const ir.Func) u32 {
 /// function arena, `Ctx.irAlloc()`) only when one of their entries changes.
 pub fn mapUses(op: *ir.Op, a: std.mem.Allocator, map: []const ir.VReg) std.mem.Allocator.Error!void {
     switch (op.*) {
-        .@"const", .fconst, .br => {},
+        .@"const", .fconst, .br, .slot, .addr => {},
         .copy => |*x| x.src = map[x.src],
         .arith => |*x| {
             x.a = map[x.a];
@@ -456,6 +456,12 @@ pub fn useCounts(gpa: std.mem.Allocator, f: *const ir.Func) std.mem.Allocator.Er
 pub fn optimize(gpa: std.mem.Allocator, f: *ir.Func, options: Options) Error!Stats {
     var stats: Stats = .{ .ops_before = countOps(f) };
     try f.verify();
+    // Object-code functions (typed signatures, frame slots, symbols, narrow memory) are left
+    // as they are: the passes model only the JIT subset of the IR.
+    if (f.needsObject()) {
+        stats.ops_after = stats.ops_before;
+        return stats;
+    }
     var c = try Ctx.init(gpa, f, &options, &stats);
     defer c.deinit();
     if (options.level != .o0) {

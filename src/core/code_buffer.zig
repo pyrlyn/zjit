@@ -27,6 +27,40 @@ pub const FixupKind = enum(u8) {
     rv_cj12,
 };
 
+/// A reference to a symbol the code generator cannot resolve itself: left for the linker by
+/// `object.Module` (object files). Code with relocations cannot run in the JIT runtimes.
+pub const RelocKind = enum(u8) {
+    /// x86-64 `call rel32` to a symbol (through the PLT / a stub when it is in another image).
+    x86_branch32,
+    /// x86-64 RIP-relative disp32 of a symbol (`lea r, [rip + sym]`).
+    x86_pcrel32,
+    /// x86-64 RIP-relative disp32 of the symbol's GOT entry (`mov r, [rip + sym@GOTPCREL]`).
+    x86_got_pcrel32,
+    /// AArch64 `bl` to a symbol (imm26).
+    a64_call26,
+    /// AArch64 `adrp` of the symbol's 4 KiB page.
+    a64_page21,
+    /// AArch64 `add` of the low 12 bits of the symbol's address.
+    a64_pageoff12,
+    /// AArch64 `adrp` of the page of the symbol's GOT entry.
+    a64_got_page21,
+    /// AArch64 `ldr x` of the symbol's GOT entry (low 12 bits, scaled by 8).
+    a64_got_pageoff12,
+    /// A 64-bit absolute address in data (`object.Module` data relocations).
+    abs64,
+};
+
+pub const Reloc = struct {
+    /// Offset of the patched field (x86) or instruction word (AArch64).
+    at: u32,
+    kind: RelocKind,
+    /// Symbol index (the producer's table, e.g. `ir.Func.symbols`).
+    sym: u32,
+    /// Added to the symbol's address. x86 PC-relative kinds include the -4 from the end of the
+    /// 32-bit field, as in ELF RELA.
+    addend: i64 = 0,
+};
+
 pub const Fixup = struct {
     /// Offset of the field (x86) or of the instruction word (a64).
     at: u32,
@@ -54,6 +88,8 @@ pub const CodeBuffer = struct {
     len: usize = 0,
     labels: std.ArrayList(u32) = .empty,
     fixups: std.ArrayList(Fixup) = .empty,
+    /// Symbol references for a linker (`Reloc`); empty for code the JIT runs.
+    relocs: std.ArrayList(Reloc) = .empty,
     /// Limits (set after `init`): code size in bytes (<= `max_code_size`) and label count.
     max_size: usize = max_code_size,
     max_labels: u32 = std.math.maxInt(u32),
@@ -77,6 +113,7 @@ pub const CodeBuffer = struct {
         self.gpa.free(self.data);
         self.labels.deinit(self.gpa);
         self.fixups.deinit(self.gpa);
+        self.relocs.deinit(self.gpa);
         self.* = undefined;
     }
 
@@ -87,6 +124,12 @@ pub const CodeBuffer = struct {
         self.sticky = null;
         self.labels.clearRetainingCapacity();
         self.fixups.clearRetainingCapacity();
+        self.relocs.clearRetainingCapacity();
+    }
+
+    /// Records a symbol reference at offset `r.at` (the field or word must already be emitted).
+    pub fn addReloc(self: *CodeBuffer, r: Reloc) Error!void {
+        try self.relocs.append(self.gpa, r);
     }
 
     pub fn code(self: *const CodeBuffer) []const u8 {

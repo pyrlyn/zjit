@@ -62,6 +62,7 @@ Full build options, install, pkg-config, CMake and CPM: [docs/BUILDING.md](docs/
 - [docs/BUILDING.md](docs/BUILDING.md): building and using from C/C++.
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md): benchmark vs AsmJit.
 - [docs/LIMITATIONS.md](docs/LIMITATIONS.md): current limitations and implemented features.
+- [docs/OBJECT_FILES.md](docs/OBJECT_FILES.md): ELF and Mach-O object files, object-code IR (typed signatures, slots, symbols, narrow memory).
 - [docs/llvm-tables.md](docs/llvm-tables.md): x86-64 GP table generated from LLVM.
 - [bc2jit/README.md](bc2jit/README.md): KXBC bytecode (v0, v1) to machine code.
 - [bench/BENCH_TESTS.md](bench/BENCH_TESTS.md): benchmark regression tests (`zig build bench-test`).

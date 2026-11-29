@@ -34,6 +34,19 @@
 //!   vD = load.<type> vA <disp>     store.<type> vA <disp> vB
 //! `div`/`min`/`max` are float-only; `and`/`or`/`xor` integer-vector-only. Vector integer lanes
 //! wrap; `splat.v4i32` truncates the i64, `extract.v4i32` sign-extends.
+//!
+//! Object code (docs/OBJECT_FILES.md): ops that need a stack frame, a symbol table or a
+//! linker. A function that uses them is compiled into an `object.Module`, not run by the JIT
+//! (its relocations are left for the linker) and not optimized (`opt` leaves it unchanged).
+//!   func <name> <params> [<type>...] [-> <type>]   typed parameters (`i64`, `f32`, `f64`) and
+//!                                                  result; floats travel in FP registers
+//!   slot <size> <align>                            (after `func`) declares frame slot 0, 1, ...
+//!   vD = slot <index>                              address of a frame slot
+//!   vD = addr @<symbol> [<addend>]                 address of a symbol (through the GOT)
+//!   vD = addr.direct @<symbol> [<addend>]          same, PC-relative (symbol in the same image)
+//!   vD = call[.<type>] @<symbol> vA ...            direct call of a symbol, typed result
+//!   vD = load.<u8|s8|u16|s16|u32|s32> vA <disp>    narrow loads, zero- or sign-extended to i64
+//!   store.<i8|i16|i32> vA <disp> vB                narrow stores (the low bits of vB)
 const std = @import("std");
 
 pub const Type = enum {
@@ -92,14 +105,37 @@ pub const max_text_vregs = 1 << 20;
 /// `shl/shr/sar` mask the count to 6 bits; `sdiv/srem` truncate toward zero and are
 /// undefined (trap in generated code) for a zero divisor or `minInt(i64) / -1`.
 pub const Arith = enum { add, sub, mul, @"and", @"or", xor, shl, shr, sar, sdiv, srem };
+/// Width of an integer `load`/`store` (only with `ty == .i64`). Narrow loads zero-extend, or
+/// sign-extend with `signed`; narrow stores write the low bits.
+pub const Width = enum(u8) {
+    w8,
+    w16,
+    w32,
+    w64,
+    pub fn bytes(w: Width) u8 {
+        return @as(u8, 1) << @intCast(@backingInt(w));
+    }
+};
+/// A frame slot (`slot` op): `size` bytes at an address aligned to `align` (at most
+/// `max_slot_align`).
+pub const Slot = struct { size: u32, @"align": u32 };
+/// Largest frame slot alignment: the stack pointer's alignment at calls.
+pub const max_slot_align = 16;
+/// Largest frame slot area of one function (all slots together).
+pub const max_slot_bytes = 1 << 24;
+/// A symbol a function refers to (`addr`, `call @sym`): `direct` symbols are reached
+/// PC-relative, the others through the global offset table (they may be in another image).
+pub const Symbol = struct { name: []const u8, direct: bool = false };
+/// "No symbol" in `call.sym`: the call goes to the absolute address `addr`.
+pub const no_sym = std.math.maxInt(u32);
 pub const CondCode = enum { eq, ne, lt, le, gt, ge, ult, ule, ugt, uge };
 
 pub const Op = union(enum) {
     @"const": struct { dst: VReg, imm: i64 },
     copy: struct { dst: VReg, src: VReg },
     arith: struct { op: Arith, dst: VReg, a: VReg, b: VReg },
-    load: struct { dst: VReg, base: VReg, disp: i32, ty: Type = .i64 },
-    store: struct { base: VReg, disp: i32, src: VReg, ty: Type = .i64 },
+    load: struct { dst: VReg, base: VReg, disp: i32, ty: Type = .i64, width: Width = .w64, signed: bool = false },
+    store: struct { base: VReg, disp: i32, src: VReg, ty: Type = .i64, width: Width = .w64 },
     /// Float constant: `bits` holds the f32 (low 32 bits) or f64 bit pattern.
     fconst: struct { dst: VReg, ty: Type, bits: u64 },
     /// Typed arithmetic on f32/f64 or vector values (both operands and the result of `ty`).
@@ -108,7 +144,14 @@ pub const Op = union(enum) {
     cvt: struct { to: Type, from: Type, dst: VReg, src: VReg },
     splat: struct { ty: Type, dst: VReg, src: VReg },
     extract: struct { ty: Type, dst: VReg, src: VReg, lane: u8 },
-    call: struct { dst: VReg, addr: usize, args: []const VReg },
+    /// `sym` (an index into `Func.symbols`) or the absolute address `addr` when `sym` is
+    /// `no_sym`. The result has type `ret_ty` (i64, f32 or f64); float arguments (by the
+    /// type of their vreg) go in FP argument registers.
+    call: struct { dst: VReg, addr: usize, args: []const VReg, sym: u32 = no_sym, ret_ty: Type = .i64 },
+    /// Address of frame slot `index` (`Func.slots`).
+    slot: struct { dst: VReg, index: u32 },
+    /// Address of symbol `sym` (`Func.symbols`) plus `addend`.
+    addr: struct { dst: VReg, sym: u32, addend: i32 = 0 },
     br: u32,
     cbr: struct { cond: CondCode, a: VReg, b: VReg, then: u32, @"else": u32 },
     /// `br` with block arguments.
@@ -125,14 +168,14 @@ pub const Op = union(enum) {
     }
     pub fn def(o: Op) ?VReg {
         return switch (o) {
-            inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract => |x| x.dst,
+            inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract, .slot, .addr => |x| x.dst,
             else => null,
         };
     }
     /// Number of vregs `uses` reports (at most `max_args` except for `bra`/`cbra`).
     pub fn numUses(o: Op) usize {
         return switch (o) {
-            .@"const", .br, .fconst => 0,
+            .@"const", .br, .fconst, .slot, .addr => 0,
             .copy, .load, .cvt, .splat, .extract, .ret => 1,
             .arith, .typed, .fcmp, .store, .cbr => 2,
             .call => |x| x.args.len,
@@ -145,7 +188,7 @@ pub const Op = union(enum) {
     pub fn uses(o: Op, buf: []VReg) []const VReg {
         std.debug.assert(buf.len >= o.numUses());
         return switch (o) {
-            .@"const", .br, .fconst => buf[0..0],
+            .@"const", .br, .fconst, .slot, .addr => buf[0..0],
             .typed => |x| blk: {
                 buf[0] = x.a;
                 buf[1] = x.b;
@@ -325,6 +368,12 @@ pub const Func = struct {
     params: u32 = 0,
     num_vregs: u32 = 0,
     blocks: std.ArrayList(Block) = .empty,
+    /// Types of the parameters (empty: all i64) and of the result (`ret`).
+    param_types: []const Type = &.{},
+    ret_ty: Type = .i64,
+    /// Frame slots (`slot`) and symbols (`addr`, `call @sym`).
+    slots: std.ArrayList(Slot) = .empty,
+    symbols: std.ArrayList(Symbol) = .empty,
 
     pub fn init(gpa: std.mem.Allocator) Func {
         return .{ .arena = std.heap.ArenaAllocator.init(gpa) };
@@ -340,6 +389,37 @@ pub const Func = struct {
     pub fn newVReg(f: *Func) VReg {
         f.num_vregs += 1;
         return f.num_vregs - 1;
+    }
+    /// Type of parameter `i`.
+    pub fn paramType(f: *const Func, i: usize) Type {
+        return if (i < f.param_types.len) f.param_types[i] else .i64;
+    }
+    /// Declares a frame slot, returns its index.
+    pub fn addSlot(f: *Func, s: Slot) !u32 {
+        try f.slots.append(f.alloc(), s);
+        return @intCast(f.slots.items.len - 1);
+    }
+    /// Index of the symbol `name` (added on first use; `direct` is sticky once set).
+    pub fn symbol(f: *Func, name: []const u8, direct: bool) !u32 {
+        for (f.symbols.items, 0..) |*s, i| if (std.mem.eql(u8, s.name, name)) {
+            s.direct = s.direct or direct;
+            return @intCast(i);
+        };
+        try f.symbols.append(f.alloc(), .{ .name = try f.alloc().dupe(u8, name), .direct = direct });
+        return @intCast(f.symbols.items.len - 1);
+    }
+    /// True if `f` uses an op or a signature that only object code supports (header comment).
+    pub fn needsObject(f: *const Func) bool {
+        if (f.ret_ty != .i64 or f.slots.items.len != 0 or f.symbols.items.len != 0) return true;
+        for (f.param_types) |pt| if (pt != .i64) return true;
+        for (f.blocks.items) |b| for (b.ops.items) |o| switch (o) {
+            .slot, .addr => return true,
+            .call => |x| if (x.sym != no_sym or x.ret_ty != .i64) return true,
+            .load => |x| if (x.width != .w64) return true,
+            .store => |x| if (x.width != .w64) return true,
+            else => {},
+        };
+        return false;
     }
     pub fn addBlock(f: *Func, name: []const u8) !u32 {
         try f.blocks.append(f.alloc(), .{ .name = try f.alloc().dupe(u8, name) });
@@ -370,7 +450,7 @@ pub const Func = struct {
         f.num_vregs = @max(f.num_vregs, hi);
     }
 
-    pub const VerifyError = error{ EmptyFunction, MissingTerminator, TerminatorNotLast, BadBlock, BadVReg, TooManyArgs, ArgCountMismatch, MultipleDefs };
+    pub const VerifyError = error{ EmptyFunction, MissingTerminator, TerminatorNotLast, BadBlock, BadVReg, TooManyArgs, ArgCountMismatch, MultipleDefs, BadSlot, BadSymbol, BadWidth };
     /// Structural checks: every block ends with exactly one terminator, branch targets exist,
     /// vregs are in range, calls carry at most `max_args` and edges `max_edge_args` arguments.
     pub fn verify(f: *const Func) VerifyError!void {
@@ -443,6 +523,23 @@ pub const Func = struct {
         const n = f.num_vregs;
         for (f.blocks.items) |b| for (b.params) |p| if (p >= n) return error.BadVReg;
         if (f.params > n and f.params > 0) return error.BadVReg;
+        if (f.param_types.len != 0 and f.param_types.len != f.params) return error.ArgCountMismatch;
+        var total: u64 = 0;
+        for (f.slots.items) |s| {
+            if (s.@"align" == 0 or s.@"align" > max_slot_align or !std.math.isPowerOfTwo(s.@"align")) return error.BadSlot;
+            total = std.mem.alignForward(u64, total, s.@"align") + s.size;
+        }
+        if (total > max_slot_bytes) return error.BadSlot;
+        const ns = f.slots.items.len;
+        const nsym = f.symbols.items.len;
+        for (f.blocks.items) |b| for (b.ops.items) |o| switch (o) {
+            .slot => |x| if (x.index >= ns) return error.BadSlot,
+            .addr => |x| if (x.sym >= nsym) return error.BadSymbol,
+            .call => |x| if (x.sym != no_sym and x.sym >= nsym) return error.BadSymbol,
+            .load => |x| if (x.width != .w64 and x.ty != .i64) return error.BadWidth,
+            .store => |x| if (x.width != .w64 and x.ty != .i64) return error.BadWidth,
+            else => {},
+        };
     }
 
     /// `verify` plus SSA form: every vreg is defined once (function parameters, block
@@ -467,6 +564,7 @@ pub const Func = struct {
 
     /// True if the function only uses untyped (i64) operations (what the compilers support).
     pub fn isIntOnly(f: *const Func) bool {
+        if (f.needsObject()) return false;
         for (f.blocks.items) |b| for (b.ops.items) |*o| {
             const sh = Shape.of(o);
             if (!sh.int) return false;
@@ -516,7 +614,7 @@ pub const Func = struct {
         if (T) {
             @memset(ty, null);
             @memset(required, null);
-            for (0..f.params) |i| ty[i] = .i64;
+            for (0..f.params) |i| ty[i] = f.paramType(i);
         }
         const set = struct {
             fn f_(t_: []?Type, v: VReg, want: Type) error{TypeMismatch}!bool {
@@ -670,9 +768,17 @@ pub const Func = struct {
                 .call => |x| {
                     if (V) try f.checkSpecial(.call, x, oi == last);
                     if (T) {
-                        _ = try set(ty, x.dst, .i64);
-                        for (x.args) |arg| try C.is(ty, required, arg, .i64);
+                        if (x.ret_ty.isVector()) return error.TypeMismatch;
+                        _ = try set(ty, x.dst, x.ret_ty);
+                        // Untyped calls (absolute address, i64 result, in a function without a
+                        // typed signature) keep i64 arguments; the others take scalars of any
+                        // class (checked after inference).
+                        if (x.sym == no_sym and x.ret_ty == .i64 and f.param_types.len == 0) for (x.args) |arg| try C.is(ty, required, arg, .i64);
                     }
+                },
+                inline .slot, .addr => |x| {
+                    if (V and x.dst >= n) return error.BadVReg;
+                    if (T) _ = try set(ty, x.dst, .i64);
                 },
                 .br => |tg| if (V) try f.checkSpecial(.br, tg, oi == last),
                 .cbr => |x| {
@@ -696,7 +802,7 @@ pub const Func = struct {
                 },
                 .ret => |v| {
                     if (V) try f.checkSpecial(.ret, v, oi == last);
-                    if (T) try C.is(ty, required, v, .i64);
+                    if (T) try C.is(ty, required, v, f.ret_ty);
                 },
             };
         }
@@ -734,6 +840,12 @@ pub const Func = struct {
             out[i] = t_ orelse .i64; // never defined: reads as i64 0
             if (need) |want| if (out[i] != want) return error.TypeMismatch;
         }
+        for (f.param_types) |pt| if (pt.isVector()) return error.TypeMismatch;
+        if (f.ret_ty.isVector()) return error.TypeMismatch;
+        for (f.blocks.items) |b| for (b.ops.items) |o| switch (o) {
+            .call => |x| for (x.args) |arg| if (out[arg].isVector()) return error.TypeMismatch,
+            else => {},
+        };
         return out;
     }
 
@@ -807,10 +919,19 @@ pub const Func = struct {
         return if (i < f.blocks.items.len) f.blocks.items[i].name else "<bad-block>";
     }
 
+    /// Symbol `i` (a placeholder out of range, as `blockName`).
+    fn symName(f: *const Func, i: u32) Symbol {
+        return if (i < f.symbols.items.len) f.symbols.items[i] else .{ .name = "<bad-symbol>" };
+    }
+
     /// Prints the function in the text format accepted by `parse`.
     pub fn print(f: *const Func, gpa: std.mem.Allocator, out: *std.ArrayList(u8)) !void {
         // (A function built without a name still prints as text that parses.)
-        try out.print(gpa, "func {s} {d}\n", .{ if (f.name.len == 0) "_" else f.name, f.params });
+        try out.print(gpa, "func {s} {d}", .{ if (f.name.len == 0) "_" else f.name, f.params });
+        for (f.param_types) |pt| try out.print(gpa, " {s}", .{@tagName(pt)});
+        if (f.ret_ty != .i64) try out.print(gpa, " -> {s}", .{@tagName(f.ret_ty)});
+        try out.append(gpa, '\n');
+        for (f.slots.items) |s| try out.print(gpa, "slot {d} {d}\n", .{ s.size, s.@"align" });
         for (f.blocks.items) |b| {
             try out.appendSlice(gpa, b.name);
             if (b.params.len != 0) {
@@ -825,8 +946,13 @@ pub const Func = struct {
                     .@"const" => |x| try out.print(gpa, "v{d} = const {d}", .{ x.dst, x.imm }),
                     .copy => |x| try out.print(gpa, "v{d} = copy v{d}", .{ x.dst, x.src }),
                     .arith => |x| try out.print(gpa, "v{d} = {s} v{d} v{d}", .{ x.dst, @tagName(x.op), x.a, x.b }),
-                    .load => |x| try out.print(gpa, "v{d} = load{s} v{d} {d}", .{ x.dst, tySuffix(x.ty), x.base, x.disp }),
-                    .store => |x| try out.print(gpa, "store{s} v{d} {d} v{d}", .{ tySuffix(x.ty), x.base, x.disp, x.src }),
+                    .load => |x| try out.print(gpa, "v{d} = load{s} v{d} {d}", .{ x.dst, if (x.width == .w64) tySuffix(x.ty) else loadSuffix(x.width, x.signed), x.base, x.disp }),
+                    .store => |x| try out.print(gpa, "store{s} v{d} {d} v{d}", .{ if (x.width == .w64) tySuffix(x.ty) else storeSuffix(x.width), x.base, x.disp, x.src }),
+                    .slot => |x| try out.print(gpa, "v{d} = slot {d}", .{ x.dst, x.index }),
+                    .addr => |x| {
+                        const s = f.symName(x.sym);
+                        try out.print(gpa, "v{d} = addr{s} @{s} {d}", .{ x.dst, if (s.direct) ".direct" else "", s.name, x.addend });
+                    },
                     .fconst => |x| if (x.ty == .f32) {
                         const v: f32 = @bitCast(@as(u32, @truncate(x.bits)));
                         // A decimal `nan` keeps neither the sign nor the payload.
@@ -847,7 +973,8 @@ pub const Func = struct {
                     .splat => |x| try out.print(gpa, "v{d} = splat.{s} v{d}", .{ x.dst, @tagName(x.ty), x.src }),
                     .extract => |x| try out.print(gpa, "v{d} = extract.{s} v{d} {d}", .{ x.dst, @tagName(x.ty), x.src, x.lane }),
                     .call => |x| {
-                        try out.print(gpa, "v{d} = call 0x{x}", .{ x.dst, x.addr });
+                        try out.print(gpa, "v{d} = call{s} ", .{ x.dst, tySuffix(x.ret_ty) });
+                        if (x.sym == no_sym) try out.print(gpa, "0x{x}", .{x.addr}) else try out.print(gpa, "@{s}", .{f.symName(x.sym).name});
                         for (x.args) |a| try out.print(gpa, " v{d}", .{a});
                     },
                     .br => |tg| try out.print(gpa, "br {s}", .{f.blockName(tg)}),
@@ -870,6 +997,39 @@ pub const Func = struct {
     }
 };
 
+fn loadSuffix(w: Width, signed: bool) []const u8 {
+    return switch (w) {
+        .w8 => if (signed) ".s8" else ".u8",
+        .w16 => if (signed) ".s16" else ".u16",
+        .w32 => if (signed) ".s32" else ".u32",
+        .w64 => "",
+    };
+}
+fn storeSuffix(w: Width) []const u8 {
+    return switch (w) {
+        .w8 => ".i8",
+        .w16 => ".i16",
+        .w32 => ".i32",
+        .w64 => "",
+    };
+}
+/// Narrow load suffix (`u8`, `s32`, ...) -> width and signedness.
+fn parseLoadWidth(s: []const u8) ?struct { Width, bool } {
+    const names = [_][]const u8{ "u8", "s8", "u16", "s16", "u32", "s32" };
+    for (names, 0..) |nm, i| if (std.mem.eql(u8, s, nm)) return .{ @fromBackingInt(@intCast(i / 2)), i % 2 == 1 };
+    return null;
+}
+fn parseStoreWidth(s: []const u8) ?Width {
+    const names = [_][]const u8{ "i8", "i16", "i32" };
+    for (names, 0..) |nm, i| if (std.mem.eql(u8, s, nm)) return @fromBackingInt(@intCast(i));
+    return null;
+}
+/// `@name` -> name.
+fn parseSym(tok: ?[]const u8) ParseError![]const u8 {
+    const s = tok orelse return error.Syntax;
+    if (s.len < 2 or s[0] != '@') return error.Syntax;
+    return s[1..];
+}
 fn tySuffix(t_: Type) []const u8 {
     return switch (t_) {
         .i64 => "",
@@ -956,6 +1116,23 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             f.params = try parseInt(u32, it.next());
             if (f.params > max_text_vregs) return error.Overflow;
             f.num_vregs = @max(f.num_vregs, f.params);
+            var pts: std.ArrayList(Type) = .empty;
+            while (it.next()) |tok| {
+                if (std.mem.eql(u8, tok, "->")) {
+                    f.ret_ty = try parseType(it.next() orelse return error.Syntax);
+                    break;
+                }
+                try pts.append(f.alloc(), try parseType(tok));
+            }
+            if (pts.items.len != 0 and pts.items.len != f.params) return error.Syntax;
+            f.param_types = pts.items;
+            if (it.next() != null) return error.Syntax;
+            continue;
+        }
+        if (std.mem.eql(u8, first, "slot") and cur == null) {
+            const size = try parseInt(u32, it.next());
+            _ = try f.addSlot(.{ .size = size, .@"align" = try parseInt(u32, it.next()) });
+            if (it.next() != null) return error.Syntax;
             continue;
         }
         const blk = cur orelse return error.Syntax;
@@ -983,10 +1160,11 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             .{ .ret = try parseVReg(it.next()) }
         else if (std.mem.eql(u8, splitMn(first)[0], "store")) blk2: {
             const sfx = splitMn(first)[1];
-            const sty: Type = if (sfx.len == 0) .i64 else try parseType(sfx);
+            const width: Width = parseStoreWidth(sfx) orelse .w64;
+            const sty: Type = if (sfx.len == 0 or width != .w64) .i64 else try parseType(sfx);
             const base = try parseVReg(it.next());
             const disp = try parseInt(i32, it.next());
-            break :blk2 .{ .store = .{ .base = base, .disp = disp, .src = try parseVReg(it.next()), .ty = sty } };
+            break :blk2 .{ .store = .{ .base = base, .disp = disp, .src = try parseVReg(it.next()), .ty = sty, .width = width } };
         } else blk2: {
             const dst = try parseVReg(first);
             if (!std.mem.eql(u8, it.next() orelse "", "=")) return error.Syntax;
@@ -995,7 +1173,22 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             if (sfx.len != 0) {
                 if (std.mem.eql(u8, mn, "load")) {
                     const base = try parseVReg(it.next());
-                    break :blk2 .{ .load = .{ .dst = dst, .base = base, .disp = try parseInt(i32, it.next()), .ty = try parseType(sfx) } };
+                    const disp = try parseInt(i32, it.next());
+                    if (parseLoadWidth(sfx)) |ws| break :blk2 .{ .load = .{ .dst = dst, .base = base, .disp = disp, .width = ws[0], .signed = ws[1] } };
+                    break :blk2 .{ .load = .{ .dst = dst, .base = base, .disp = disp, .ty = try parseType(sfx) } };
+                }
+                if (std.mem.eql(u8, mn, "addr")) {
+                    if (!std.mem.eql(u8, sfx, "direct")) return error.Syntax;
+                    const name = try parseSym(it.next());
+                    const addend = if (it.next()) |tok| try parseInt(i32, tok) else 0;
+                    break :blk2 .{ .addr = .{ .dst = dst, .sym = try f.symbol(name, true), .addend = addend } };
+                }
+                if (std.mem.eql(u8, mn, "call")) {
+                    const rty = try parseType(sfx);
+                    const name = try parseSym(it.next());
+                    var args: std.ArrayList(VReg) = .empty;
+                    while (it.next()) |a| try args.append(f.alloc(), try parseVReg(a));
+                    break :blk2 .{ .call = .{ .dst = dst, .addr = 0, .args = args.items, .sym = try f.symbol(name, false), .ret_ty = rty } };
                 }
                 if (std.mem.eql(u8, mn, "fconst")) {
                     const fty = try parseType(sfx);
@@ -1039,10 +1232,17 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
                 break :blk2 .{ .load = .{ .dst = dst, .base = base, .disp = try parseInt(i32, it.next()) } };
             }
             if (std.mem.eql(u8, mn, "call")) {
-                const addr = try parseInt(usize, it.next());
+                const tok = it.next() orelse return error.Syntax;
                 var args: std.ArrayList(VReg) = .empty;
                 while (it.next()) |a| try args.append(f.alloc(), try parseVReg(a));
-                break :blk2 .{ .call = .{ .dst = dst, .addr = addr, .args = args.items } };
+                if (tok.len != 0 and tok[0] == '@') break :blk2 .{ .call = .{ .dst = dst, .addr = 0, .args = args.items, .sym = try f.symbol(tok[1..], false) } };
+                break :blk2 .{ .call = .{ .dst = dst, .addr = try parseInt(usize, tok), .args = args.items } };
+            }
+            if (std.mem.eql(u8, mn, "slot")) break :blk2 .{ .slot = .{ .dst = dst, .index = try parseInt(u32, it.next()) } };
+            if (std.mem.eql(u8, mn, "addr")) {
+                const name = try parseSym(it.next());
+                const addend = if (it.next()) |tok| try parseInt(i32, tok) else 0;
+                break :blk2 .{ .addr = .{ .dst = dst, .sym = try f.symbol(name, false), .addend = addend } };
             }
             const ar = std.meta.stringToEnum(Arith, mn) orelse return error.Syntax;
             const a = try parseVReg(it.next());
@@ -1071,6 +1271,12 @@ pub fn interpretWithAllocator(gpa: std.mem.Allocator, f: *const Func, args: []co
     const tmp = try gpa.alloc(Val, max_params);
     defer gpa.free(tmp);
     for (args, 0..) |a, i| regs[i] = fromI(a);
+    // Frame slots: one buffer, each slot at its aligned offset (`slotOffsets`).
+    const offs = try gpa.alloc(u32, f.slots.items.len);
+    defer gpa.free(offs);
+    const frame = try gpa.alignedAlloc(u8, .fromByteUnits(max_slot_align), @max(slotOffsets(f, offs), 1));
+    defer gpa.free(frame);
+    @memset(frame, 0);
     var b: u32 = 0;
     var steps: usize = 0;
     while (true) {
@@ -1084,14 +1290,20 @@ pub fn interpretWithAllocator(gpa: std.mem.Allocator, f: *const Func, args: []co
                 .load => |x| {
                     const p: [*]const u8 = @ptrFromInt(@as(usize, @truncate(@as(u64, @bitCast(toI(regs[x.base]) +% x.disp)))));
                     var v: Val = 0;
-                    @memcpy(std.mem.asBytes(&v)[0..x.ty.size()], p[0..x.ty.size()]);
-                    regs[x.dst] = v;
+                    const sz = if (x.width == .w64) x.ty.size() else x.width.bytes();
+                    @memcpy(std.mem.asBytes(&v)[0..sz], p[0..sz]);
+                    regs[x.dst] = if (x.width == .w64) v else fromI(extend(x.width, x.signed, @truncate(v)));
                 },
                 .store => |x| {
                     const p: [*]u8 = @ptrFromInt(@as(usize, @truncate(@as(u64, @bitCast(toI(regs[x.base]) +% x.disp)))));
-                    @memcpy(p[0..x.ty.size()], std.mem.asBytes(&regs[x.src])[0..x.ty.size()]);
+                    const sz = if (x.width == .w64) x.ty.size() else x.width.bytes();
+                    @memcpy(p[0..sz], std.mem.asBytes(&regs[x.src])[0..sz]);
                 },
+                .slot => |x| regs[x.dst] = @intFromPtr(frame.ptr + offs[x.index]),
+                // Symbols are resolved by a linker: object code only.
+                .addr => return error.Unsupported,
                 .call => |x| {
+                    if (x.sym != no_sym or x.ret_ty != .i64) return error.Unsupported;
                     // Up to `max_args` (what `verify` accepts); unused trailing args are 0.
                     const F = fn (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) callconv(.c) i64;
                     var a: std.meta.ArgsTuple(F) = undefined;
@@ -1241,6 +1453,29 @@ pub fn floatToI(x: anytype) i64 {
 fn assignParams(regs: []Val, tmp: []Val, params: []const VReg, args: []const VReg) void {
     for (args, 0..) |a, i| tmp[i] = regs[a];
     for (params, 0..) |p, i| regs[p] = tmp[i];
+}
+
+/// The low `w` bits of `v`, zero- or sign-extended (narrow `load`).
+pub fn extend(w: Width, signed: bool, v: u64) i64 {
+    return switch (w) {
+        .w8 => if (signed) @as(i8, @bitCast(@as(u8, @truncate(v)))) else @as(u8, @truncate(v)),
+        .w16 => if (signed) @as(i16, @bitCast(@as(u16, @truncate(v)))) else @as(u16, @truncate(v)),
+        .w32 => if (signed) @as(i32, @bitCast(@as(u32, @truncate(v)))) else @as(u32, @truncate(v)),
+        .w64 => @bitCast(v),
+    };
+}
+
+/// Offsets of the frame slots of `f` from a `max_slot_align`-aligned base, in declaration
+/// order, into `offs`; returns the size of the slot area. The compilers lay slots out the
+/// same way.
+pub fn slotOffsets(f: *const Func, offs: []u32) u32 {
+    var at: u32 = 0;
+    for (f.slots.items, offs) |s, *o| {
+        at = std.mem.alignForward(u32, at, s.@"align");
+        o.* = at;
+        at += s.size;
+    }
+    return std.mem.alignForward(u32, at, max_slot_align);
 }
 
 pub fn arith(op: Arith, a: i64, b: i64) i64 {
@@ -1513,6 +1748,8 @@ test "ir: op shapes match the ops, table-driven verify equals the op walk" {
         .{ .splat = .{ .ty = .v2f64, .dst = 1, .src = 2 } },
         .{ .extract = .{ .ty = .v2f64, .dst = 1, .src = 2, .lane = 1 } },
         .{ .call = .{ .dst = 1, .addr = 0x1000, .args = &args } },
+        .{ .slot = .{ .dst = 1, .index = 0 } },
+        .{ .addr = .{ .dst = 1, .sym = 0, .addend = 4 } },
         .{ .br = 0 },
         .{ .cbr = .{ .cond = .eq, .a = 1, .b = 2, .then = 0, .@"else" = 0 } },
         .{ .bra = .{ .target = 0, .args = &args } },

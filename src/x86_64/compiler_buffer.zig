@@ -27,11 +27,13 @@ pub const Buffer = struct {
     nodes: usize = 0,
     dead: bool = false,
     fix0: usize,
+    /// First symbol relocation of this function (moved with its bytes like the fixups).
+    rel0: usize,
     /// Offset of the first byte of this function.
     start: usize,
 
     pub fn init(gpa: std.mem.Allocator, cb: *core.CodeBuffer) Buffer {
-        return .{ .gpa = gpa, .cb = cb, .fix0 = cb.fixups.items.len, .start = cb.len };
+        return .{ .gpa = gpa, .cb = cb, .fix0 = cb.fixups.items.len, .rel0 = cb.relocs.items.len, .start = cb.len };
     }
     pub fn deinit(b: *Buffer) void {
         b.cb.size_hint = 0;
@@ -154,6 +156,7 @@ pub const Buffer = struct {
         var compact = compact_end;
         var final = end;
         var fix = fix_end;
+        var rel = b.cb.relocs.items.len;
         var i = b.events.items.len;
         while (i > 0) {
             i -= 1;
@@ -165,6 +168,9 @@ pub const Buffer = struct {
             while (fix > b.fix0 and b.cb.fixups.items[fix - 1].at >= e.compact) : (fix -= 1) {
                 b.cb.fixups.items[fix - 1].at += shift;
                 b.cb.fixups.items[fix - 1].base += shift;
+            }
+            while (rel > b.rel0 and b.cb.relocs.items[rel - 1].at >= e.compact) : (rel -= 1) {
+                b.cb.relocs.items[rel - 1].at += @intCast(shift);
             }
             compact = e.compact;
             b.cb.len = e.off;

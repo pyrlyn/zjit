@@ -26,6 +26,8 @@ pub const engine = @import("core/engine.zig");
 /// Optional LLVM C API backend for integer IR (JIT and LLVM Interpreter).
 pub const llvm = @import("core/llvm.zig");
 pub const JitRuntime = @import("core/jit_runtime.zig");
+/// Relocatable object files (ELF64, Mach-O 64) from compiled IR and data: `object.Module`.
+pub const object = @import("core/object.zig");
 /// Shared executable memory: one mapping, functions appended (AsmJit JitAllocator-like).
 pub const JitPool = @import("core/jit_pool.zig");
 
@@ -63,6 +65,8 @@ test {
     _ = @import("core/reg_classes.zig");
     _ = @import("fp_tests.zig");
     _ = @import("core/ir.zig");
+    _ = @import("core/object.zig");
+    _ = @import("object_tests.zig");
     _ = @import("core/opt/opt.zig");
     _ = @import("opt_tests.zig");
     _ = @import("rev_codegen_tests.zig");

@@ -106,6 +106,22 @@ fn toAbs(m: ra.RegMask) ra.RegMask {
 pub const fp_allocatable: ra.RegMask = if (win) 0b1111 else 0x3FFF; // xmm0..3 / xmm0..13
 const fs0: Xmm = if (win) 4 else 14;
 const fs1: Xmm = if (win) 5 else 15;
+/// SysV float argument/result registers xmm0..7 (typed signatures and calls; not on Win64).
+const fp_args = 8;
+
+/// A call with a float argument or result: registers only, GP and FP counted apart (SysV).
+fn isTypedCall(types: []const ir.Type, c: anytype) bool {
+    if (c.ret_ty != .i64) return true;
+    for (c.args) |v| if (types[v] != .i64) return true;
+    return false;
+}
+/// Argument register of parameter `i` of a typed signature (GP index or xmm number).
+fn typedParamReg(f: *const ir.Func, i: usize) u8 {
+    const fp = f.paramType(i) != .i64;
+    var n: u8 = 0;
+    for (0..i) |j| n += @intFromBool((f.paramType(j) != .i64) == fp);
+    return n;
+}
 
 pub const Options = struct {
     /// Restrict the allocatable GP set (physical register bits; rsp, rbp, r10 and r11 are
@@ -313,7 +329,21 @@ fn analyze(A: std.mem.Allocator, gpa: std.mem.Allocator, clobbers: *std.ArrayLis
             if (h[v].vreg == std.math.maxInt(ra.VReg)) h[v].vreg = w;
         }
     };
-    for (0..@min(f.params, cc.args.len)) |i| H.reg(hints, @intCast(i), cc.args[i]);
+    if (f.param_types.len != 0) {
+        var ng: usize = 0;
+        var nf: usize = 0;
+        for (0..f.params) |i| if (f.paramType(i) != .i64) {
+            if (win) return error.UnsupportedType;
+            if (nf == fp_args) return error.TooManyParams;
+            fhints[i].reg = @intCast(nf);
+            nf += 1;
+        } else {
+            if (ng == cc.args.len) return error.TooManyParams;
+            H.reg(hints, @intCast(i), cc.args[ng]);
+            ng += 1;
+        };
+    } else for (0..@min(f.params, cc.args.len)) |i| H.reg(hints, @intCast(i), cc.args[i]);
+    if (win and f.ret_ty != .i64) return error.UnsupportedType;
     const rax_rdx = (@as(ra.RegMask, 1) << @intCast(absOf(.rax))) | (@as(ra.RegMask, 1) << @intCast(absOf(.rdx)));
     const rcx_m = @as(ra.RegMask, 1) << @intCast(absOf(.rcx));
 
@@ -325,7 +355,7 @@ fn analyze(A: std.mem.Allocator, gpa: std.mem.Allocator, clobbers: *std.ArrayLis
             const ap: ArithPlan = if (o.* == .arith) planArith(o.arith, &k) else .{};
             const cd = if (o.* == .arith) ap.value else constDef(o, &k);
             switch (o.*) {
-                .@"const", .fconst, .br, .bra, .cbra => {},
+                .@"const", .fconst, .br, .bra, .cbra, .slot, .addr => {},
                 .copy => |c| if (types[c.dst] == .i64) {
                     if (cd == null) {
                         needs[c.src] = true;
@@ -373,7 +403,27 @@ fn analyze(A: std.mem.Allocator, gpa: std.mem.Allocator, clobbers: *std.ArrayLis
                 .splat => |c| if (c.ty.lane() == .i64) {
                     if (k.get(c.src) == null) needs[c.src] = true;
                 } else H.vreg(fhints, c.dst, c.src),
-                .call => |c| {
+                .call => |c| if (isTypedCall(types, c)) {
+                    if (win) return error.UnsupportedType;
+                    try calls.append(A, pos);
+                    var ng: usize = 0;
+                    var nf: usize = 0;
+                    for (c.args) |a| if (types[a] != .i64) {
+                        if (nf == fp_args) return error.TooManyArgs;
+                        if (fhints[a].reg == ra.no_reg) fhints[a].reg = @intCast(nf);
+                        nf += 1;
+                    } else {
+                        if (ng == cc.args.len) return error.TooManyArgs;
+                        if (k.get(a) == null) {
+                            needs[a] = true;
+                            H.reg(hints, a, cc.args[ng]);
+                        }
+                        ng += 1;
+                    };
+                    if (c.ret_ty != .i64) {
+                        if (fhints[c.dst].reg == ra.no_reg) fhints[c.dst].reg = 0;
+                    } else H.reg(hints, c.dst, .rax);
+                } else {
                     try calls.append(A, pos);
                     for (c.args, 0..) |a, i| if (k.get(a) == null) {
                         needs[a] = true;
@@ -388,7 +438,9 @@ fn analyze(A: std.mem.Allocator, gpa: std.mem.Allocator, clobbers: *std.ArrayLis
                         if (p.b == null) needs[c.b] = true;
                     }
                 },
-                .ret => |v| if (k.get(v) == null) {
+                .ret => |v| if (types[v] != .i64) {
+                    if (fhints[v].reg == ra.no_reg) fhints[v].reg = 0;
+                } else if (k.get(v) == null) {
                     needs[v] = true;
                     H.reg(hints, v, .rax);
                 },
@@ -497,12 +549,18 @@ fn lowerInto(backing: std.mem.Allocator, f0: *const ir.Func, b: anytype, opts: O
     const nsaved: u32 = @intCast(saved.items.len);
     const has_calls = call_pos.len != 0;
     const fsz: u32 = if (an.has_vectors) 16 else 8;
-    const use_rbp = res.num_slots + fres.num_slots != 0 or f.params > cc.args.len;
+    // Frame slots (`slot` ops) below the FP spill slots, 16-aligned (rbp is 16-aligned).
+    const slot_offs = try A.alloc(u32, f.slots.items.len);
+    const slot_area = ir.slotOffsets(f, slot_offs);
+    const use_rbp = res.num_slots + fres.num_slots != 0 or f.slots.items.len != 0 or
+        (f.param_types.len == 0 and f.params > cc.args.len);
     // GP slot k at [rbp - 8*(nsaved+1+k)]; FP slot k at [rbp - fbase - fsz*(k+1)] (16-aligned
     // for vectors: rbp is 16-aligned after `push rbp`).
     const fbase = std.mem.alignForward(u32, 8 * (nsaved + res.num_slots), fsz);
+    const sbase = std.mem.alignForward(u32, fbase + fsz * fres.num_slots, ir.max_slot_align);
+    const send: u32 = std.mem.alignForward(u32, sbase + @as(u32, @intCast(slot_area)), 16);
     const adj: u32 = if (use_rbp)
-        std.mem.alignForward(u32, fbase + fsz * fres.num_slots, 16) - 8 * nsaved
+        send - 8 * nsaved
     else if (has_calls and nsaved % 2 == 0) 8 else 0;
     const gate_sse41 = comptime x.build_gate == null or x.build_gate.?.contains(.SSE4_1);
     const sse41 = gate_sse41 and (opts.sse41 orelse if (cpu.host()) |h| h.contains(.SSE4_1) else false);
@@ -529,6 +587,9 @@ fn lowerInto(backing: std.mem.Allocator, f0: *const ir.Func, b: anytype, opts: O
         .labels = labels,
         .sse41 = sse41,
         .seg_next = seg_next,
+        .func = f,
+        .slot_offs = slot_offs,
+        .send = send,
     };
 
     // ---- prolog ----
@@ -539,7 +600,7 @@ fn lowerInto(backing: std.mem.Allocator, f0: *const ir.Func, b: anytype, opts: O
     }
     for (saved.items) |r| try b.emit(.push, .{r});
     if (adj != 0) try b.emit(.subRI, .{ .rsp, @intCast(adj) });
-    try s.params(f.params);
+    if (f.param_types.len != 0) try s.typedParams() else try s.params(f.params);
     // Values read before any def on some path are 0 (IR semantics, as in `ir.interpret`).
     for (res.entry_undef) |v| try s.setConst(v, 0);
     var fzero = false;
@@ -579,6 +640,23 @@ fn lowerInto(backing: std.mem.Allocator, f0: *const ir.Func, b: anytype, opts: O
         }
     }
     return .{ .spills = res.spills, .slots = res.num_slots, .nodes = b.count(), .folded_imm = s.folded_imm, .folded_mem = s.folded_mem, .segments = @intCast(res.segs.len), .coalesced = res.coalesced, .excluded = an.excluded };
+}
+
+fn loadKind(w: ir.Width, signed: bool) bld.LoadN {
+    return switch (w) {
+        .w8 => if (signed) .sx8 else .zx8,
+        .w16 => if (signed) .sx16 else .zx16,
+        .w32 => if (signed) .sx32 else .zx32,
+        .w64 => unreachable,
+    };
+}
+fn storeKind(w: ir.Width) bld.StoreN {
+    return switch (w) {
+        .w8 => .b8,
+        .w16 => .b16,
+        .w32 => .b32,
+        .w64 => unreachable,
+    };
 }
 
 /// Memory move for an FP-class value of type `tp` (slots are aligned, IR memory is not).
@@ -659,6 +737,10 @@ fn Lowering(comptime B: type) type {
         next: u32 = 0,
         folded_imm: u32 = 0,
         folded_mem: u32 = 0,
+        func: *const ir.Func,
+        /// Offsets of the frame slots in their area; the area ends `send` bytes below rbp.
+        slot_offs: []const u32,
+        send: u32,
 
         /// Register segment of spilled `v` at the current position. Positions only grow while
         /// lowering, so a per-vreg cursor makes this amortized O(1) (`ra.Result.regAt` scans
@@ -877,6 +959,78 @@ fn Lowering(comptime B: type) type {
                 }
             }
         }
+        /// Typed signature: GP parameters in rdi.. and FP ones in xmm0.., counted apart.
+        fn typedParams(s: *Self) !void {
+            const f = s.func;
+            var moves: [ir.max_args]Move = undefined;
+            var nm: usize = 0;
+            var fd: [fp_args]Xmm = undefined;
+            var fsr: [fp_args]Xmm = undefined;
+            var nfm: usize = 0;
+            for (0..f.params) |i| {
+                const v: ir.VReg = @intCast(i);
+                const r = typedParamReg(f, i);
+                if (f.paramType(i) != .i64) switch (s.fres.locs[v]) {
+                    .reg => |d| {
+                        fd[nfm] = @intCast(d);
+                        fsr[nfm] = @intCast(r);
+                        nfm += 1;
+                    },
+                    .stack => |k| try s.b.emit(.sseMR, .{ movFor(s.types[v], true), s.fslot(k), @as(Xmm, @intCast(r)) }),
+                    .none => {},
+                } else {
+                    const a = cc.args[r];
+                    switch (s.res.locs[v]) {
+                        .reg => |d| {
+                            moves[nm] = .{ .dst = gpOf(d), .src = .{ .reg = a } };
+                            nm += 1;
+                        },
+                        .stack => |k| {
+                            try s.b.emit(.movMR, .{ s.gslot(k), a });
+                            if (s.segReg(v)) |d| {
+                                moves[nm] = .{ .dst = d, .src = .{ .reg = a } };
+                                nm += 1;
+                            }
+                        },
+                        .none => {},
+                    }
+                }
+            }
+            try s.parMove(moves[0..nm]);
+            try s.fparMove(fd[0..nfm], fsr[0..nfm]);
+        }
+        /// Parallel xmm moves `dsts[i] <- srcs[i]` (whole registers; fs0 breaks cycles).
+        fn fparMove(s: *Self, dsts: []Xmm, srcs: []Xmm) !void {
+            var n = dsts.len;
+            var i: usize = 0;
+            while (i < n) {
+                if (dsts[i] == srcs[i]) {
+                    n -= 1;
+                    dsts[i] = dsts[n];
+                    srcs[i] = srcs[n];
+                } else i += 1;
+            }
+            while (n > 0) {
+                const free: ?usize = for (0..n) |k| {
+                    const blocked = for (0..n) |j| {
+                        if (j != k and srcs[j] == dsts[k]) break true;
+                    } else false;
+                    if (!blocked) break k;
+                } else null;
+                if (free) |k| {
+                    try s.b.emit(.sseRR, .{ .movaps, dsts[k], srcs[k] });
+                    n -= 1;
+                    dsts[k] = dsts[n];
+                    srcs[k] = srcs[n];
+                } else {
+                    const r = srcs[0];
+                    try s.b.emit(.sseRR, .{ .movaps, fs0, r });
+                    for (srcs[0..n]) |*q| if (q.* == r) {
+                        q.* = fs0;
+                    };
+                }
+            }
+        }
         /// Parallel move: register sources first (a destination is written once no pending
         /// move reads it; a cycle saves one destination in r10), then immediates and memory,
         /// whose destinations no longer hold sources.
@@ -946,7 +1100,7 @@ fn Lowering(comptime B: type) type {
                     const m = x.ptr(try s.base(c.base), c.disp);
                     if (c.ty == .i64) {
                         const w = s.dst(c.dst);
-                        try b.emit(.movRM, .{ w, m });
+                        if (c.width == .w64) try b.emit(.movRM, .{ w, m }) else try b.emit(.loadN, .{ loadKind(c.width, c.signed), w, m });
                         try s.put(c.dst, w);
                     } else {
                         const w = s.fdst(c.dst);
@@ -956,7 +1110,13 @@ fn Lowering(comptime B: type) type {
                 },
                 .store => |c| {
                     const m = x.ptr(try s.base(c.base), c.disp);
-                    if (c.ty != .i64) {
+                    if (c.ty == .i64 and c.width != .w64) {
+                        const r = if (s.k.get(c.src)) |k| blk: {
+                            try s.materialize(s0, k);
+                            break :blk s0;
+                        } else try s.src(c.src, s0);
+                        try b.emit(.storeN, .{ storeKind(c.width), m, r });
+                    } else if (c.ty != .i64) {
                         try b.emit(.sseMR, .{ movFor(c.ty, false), m, try s.fsrc(c.src, fs0) });
                     } else if (s.k.get(c.src)) |k| if (fitsImm(k)) {
                         s.folded_imm += 1;
@@ -980,12 +1140,25 @@ fn Lowering(comptime B: type) type {
                 .cvt => |c| try s.cvt(c),
                 .splat => |c| try s.splat(c),
                 .extract => |c| try s.extract(c),
-                .call => |c| try s.call(c),
+                .call => |c| if (isTypedCall(s.types, c)) try s.typedCall(c) else try s.call(c),
+                .slot => |c| {
+                    const w = s.dst(c.dst);
+                    try b.emit(.lea, .{ w, x.ptr(.rbp, @as(i32, @intCast(s.slot_offs[c.index])) - @as(i32, @intCast(s.send))) });
+                    try s.put(c.dst, w);
+                },
+                .addr => |c| {
+                    const w = s.dst(c.dst);
+                    if (s.func.symbols.items[c.sym].direct) try b.emit(.leaSym, .{ w, c.sym }) else try b.emit(.movGot, .{ w, c.sym });
+                    if (c.addend != 0) try b.emit(.addRI, .{ w, c.addend });
+                    try s.put(c.dst, w);
+                },
                 .bra, .cbra => unreachable, // removed by lowerBlockParams
                 .br => |tg| if (tg != s.next) try b.emit(.jmp, .{s.labels[tg]}),
                 .cbr => |c| try s.cbr(c),
                 .ret => |v| {
-                    if (s.k.get(v)) |k| try s.materialize(.rax, k) else try s.movTo(.rax, try s.loc(v));
+                    if (s.types[v] != .i64) {
+                        try s.fmov(0, s.floc(v), s.types[v]);
+                    } else if (s.k.get(v)) |k| try s.materialize(.rax, k) else try s.movTo(.rax, try s.loc(v));
                     try s.epilog();
                 },
             }
@@ -1203,7 +1376,7 @@ fn Lowering(comptime B: type) type {
             } };
             try s.parMove(moves[0..nreg]);
             if (cc.shadow != 0) try b.emit(.subRI, .{ .rsp, @intCast(cc.shadow) });
-            try b.emit(.callAbs, .{c.addr});
+            if (c.sym != ir.no_sym) try b.emit(.callSym, .{c.sym}) else try b.emit(.callAbs, .{c.addr});
             const pop: u32 = cc.shadow + pad + 8 * @as(u32, @intCast(nstack));
             if (pop != 0) try b.emit(.addRI, .{ .rsp, @intCast(pop) });
             var result: Gp = .rax;
@@ -1216,6 +1389,59 @@ fn Lowering(comptime B: type) type {
                 try b.emit(.movRM, .{ r, s.gslot(s.res.save_slot[v].?) });
             }
             try s.put(c.dst, result);
+        }
+
+        /// A call with float arguments or result (SysV registers only, checked by `analyze`).
+        fn typedCall(s: *Self, c: anytype) !void {
+            const b = s.b;
+            const saves = s.call_saves[s.call_start[s.ncall]..s.call_start[s.ncall + 1]];
+            s.ncall += 1;
+            for (saves) |v| {
+                try b.emit(.movMR, .{ s.gslot(s.res.save_slot[v].?), gpOf(s.res.locs[v].reg) });
+            }
+            var moves: [ir.max_args]Move = undefined;
+            var nm: usize = 0;
+            var fd: [fp_args]Xmm = undefined;
+            var fsr: [fp_args]Xmm = undefined;
+            var nfm: usize = 0;
+            var nf: u8 = 0;
+            for (c.args) |a| if (s.types[a] != .i64) {
+                if (s.floc(a) == .reg) {
+                    fd[nfm] = @intCast(nf);
+                    fsr[nfm] = s.floc(a).reg;
+                    nfm += 1;
+                }
+                nf += 1;
+            } else {
+                moves[nm] = .{ .dst = cc.args[nm], .src = if (s.k.get(a)) |k| .{ .imm = k } else switch (try s.loc(a)) {
+                    .reg => |r| .{ .reg = r },
+                    .mem => |m| .{ .mem = m },
+                } };
+                nm += 1;
+            };
+            try s.parMove(moves[0..nm]);
+            try s.fparMove(fd[0..nfm], fsr[0..nfm]);
+            nf = 0;
+            for (c.args) |a| if (s.types[a] != .i64) {
+                switch (s.floc(a)) {
+                    .reg => {},
+                    .mem => |m| try b.emit(.sseRM, .{ movFor(s.types[a], true), @as(Xmm, @intCast(nf)), m }),
+                }
+                nf += 1;
+            };
+            // Variadic callees read the vector register count from al.
+            try b.emit(.movRI, .{ .rax, nf });
+            if (c.sym != ir.no_sym) try b.emit(.callSym, .{c.sym}) else try b.emit(.callAbs, .{c.addr});
+            var result: Gp = .rax;
+            for (saves) |v| {
+                const r = gpOf(s.res.locs[v].reg);
+                if (r == .rax and result == .rax) {
+                    try b.emit(.movRR, .{ s1, .rax });
+                    result = s1;
+                }
+                try b.emit(.movRM, .{ r, s.gslot(s.res.save_slot[v].?) });
+            }
+            if (c.ret_ty != .i64) try s.fput(c.dst, 0) else try s.put(c.dst, result);
         }
 
         // ---- floats and vectors ----

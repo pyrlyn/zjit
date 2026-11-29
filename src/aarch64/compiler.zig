@@ -34,6 +34,7 @@ const ir = @import("../core/ir.zig");
 const ra = @import("../core/regalloc.zig");
 const rc = @import("../core/reg_classes.zig");
 const CodeBuffer = @import("../core/code_buffer.zig").CodeBuffer;
+const RelocKind = @import("../core/code_buffer.zig").RelocKind;
 const X = a64.X;
 const CC = a64.CallConv;
 
@@ -177,23 +178,52 @@ pub const enc = struct {
         return @as(u32, if (nz) 0xB5000040 else 0xB4000040) | rt;
     }
 
-    // ---- loads and stores (x, s, d and q registers) ----
-    pub const Mem = enum { x, s, d, q };
+    // ---- loads and stores (x, s, d and q registers; narrow integer forms) ----
+    /// `b`/`h`/`w`: ldrb/ldrh/ldr w (zero-extending) and strb/strh/str w; `sb`/`sh`/`sw`:
+    /// ldrsb/ldrsh/ldrsw into an x register (loads only).
+    pub const Mem = enum { x, s, d, q, b, h, w, sb, sh, sw };
     fn memBase(k: Mem) u32 {
         return switch (k) {
             .x => 0xF8000000,
             .d => 0xFC000000,
             .s => 0xBC000000,
             .q => 0x3C800000,
+            .b, .sb => 0x38000000,
+            .h, .sh => 0x78000000,
+            .w, .sw => 0xB8000000,
+        };
+    }
+    /// The opc bits of a load (`ldrs*` to x: 10, the others 01).
+    fn loadOpc(k: Mem) u32 {
+        return switch (k) {
+            .sb, .sh, .sw => 0x800000,
+            else => 0x400000,
         };
     }
     pub fn memSize(k: Mem) u32 {
         return switch (k) {
-            .s => 4,
+            .b, .sb => 1,
+            .h, .sh => 2,
+            .s, .w, .sw => 4,
             .x, .d => 8,
             .q => 16,
         };
     }
+    /// Integer access of `width` (ldr/str x for the full width).
+    pub fn memOfWidth(width: ir.Width, signed: bool) Mem {
+        return switch (width) {
+            .w8 => if (signed) .sb else .b,
+            .w16 => if (signed) .sh else .h,
+            .w32 => if (signed) .sw else .w,
+            .w64 => .x,
+        };
+    }
+    /// adrp x<d>, #0 (page filled in by a relocation).
+    pub fn adrp(d: u5) u32 {
+        return 0x90000000 | @as(u32, d);
+    }
+    /// bl #0 (target filled in by a relocation).
+    pub const bl0: u32 = 0x94000000;
     pub fn memOf(tp: ir.Type) Mem {
         return switch (tp) {
             .i64 => .x,
@@ -204,15 +234,15 @@ pub const enc = struct {
     }
     /// ldr|str <t>, [x<n>|sp, #imm12 * size].
     pub fn ldstImm(load: bool, k: Mem, rt: u5, n: u5, imm12: u12) u32 {
-        return memBase(k) | @as(u32, if (load) 0x400000 else 0) | 0x01000000 | u(imm12) << 10 | u(n) << 5 | rt;
+        return memBase(k) | @as(u32, if (load) loadOpc(k) else 0) | 0x01000000 | u(imm12) << 10 | u(n) << 5 | rt;
     }
     /// ldur|stur <t>, [x<n>|sp, #simm9].
     pub fn ldstUnscaled(load: bool, k: Mem, rt: u5, n: u5, simm9: i9) u32 {
-        return memBase(k) | @as(u32, if (load) 0x400000 else 0) | u(@as(u9, @bitCast(simm9))) << 12 | u(n) << 5 | rt;
+        return memBase(k) | @as(u32, if (load) loadOpc(k) else 0) | u(@as(u9, @bitCast(simm9))) << 12 | u(n) << 5 | rt;
     }
     /// ldr|str <t>, [x<n>|sp, x<m>].
     pub fn ldstReg(load: bool, k: Mem, rt: u5, n: u5, m: u5) u32 {
-        return memBase(k) | @as(u32, if (load) 0x400000 else 0) | 0x206800 | u(m) << 16 | u(n) << 5 | rt;
+        return memBase(k) | @as(u32, if (load) loadOpc(k) else 0) | 0x206800 | u(m) << 16 | u(n) << 5 | rt;
     }
 
     // ---- scalar FP (`ft` = 0 single, 1 double) ----
@@ -611,12 +641,16 @@ inline fn analyze(o: *const ir.Op, an: *Analysis, ctx: anytype) ra.Error!u8 {
         .call => |x| {
             try ctx.call();
             // (No mask: the emitter decides per argument, from the same constant state.)
-            for (x.args) |v| if (c.cheap(v) == null) try U.gp(needs, ctx, v);
+            for (x.args) |v| if (c.cheap(v) == null) try U.typed(needs, ctx, v, an.types[v]);
+            try ctx.defAs(x.dst, x.ret_ty != .i64);
+            c.set(x.dst, null);
+        },
+        inline .slot, .addr => |x| {
             try ctx.defAs(x.dst, false);
             c.set(x.dst, null);
         },
         .ret => |v| if (c.get(v) == null) {
-            try U.gp(needs, ctx, v);
+            try U.typed(needs, ctx, v, an.types[v]);
             return 1;
         },
         inline .typed, .fcmp => |x, tag| {
@@ -661,7 +695,7 @@ inline fn forUses(o: *const ir.Op, ctx: anytype) void {
             ctx.use(x.b);
         },
         .call => |x| for (x.args) |v| ctx.use(v),
-        .@"const", .fconst, .br => {},
+        .@"const", .fconst, .br, .slot, .addr => {},
         .bra, .cbra => unreachable, // removed by lowerBlockParams
     }
 }
@@ -796,14 +830,22 @@ fn Source(comptime class: ?rc.Class) type {
                 }
                 return;
             }
-            if (b.insts.params) collector.next();
+            if (b.insts.params) {
+                for (0..@min(an.params, s.num_vregs)) |p| if (rc.classOf(an.types[p]) == .fp and an.needs[p]) try collector.def(@intCast(p));
+                collector.next();
+            }
             const needs = an.needs;
             const types = an.types;
             for (b.insts.ops, masks) |*o, m| {
                 // Uses selected by `m`, then the definition; pure definitions of unneeded
                 // vregs (emitted as nothing) report neither.
                 switch (o.*) {
-                    .br, .@"const", .arith, .call, .cbr, .ret => {},
+                    .br, .@"const", .arith, .cbr, .slot, .addr => {},
+                    .call => |x| {
+                        for (x.args) |v| if (rc.classOf(types[v]) == .fp) try collector.use(v);
+                        if (x.ret_ty != .i64 and needs[x.dst]) try collector.def(x.dst);
+                    },
+                    .ret => |v| if (rc.classOf(types[v]) == .fp) try collector.use(v),
                     .fconst => |x| if (needs[x.dst]) try collector.def(x.dst),
                     // (A copy of a never-defined vreg may cross the classes.)
                     .copy => |x| if (needs[x.dst]) {
@@ -1067,6 +1109,69 @@ fn Emitter(comptime Asm: type) type {
             }
         }
 
+        /// Parallel FP moves `dst[i] <- src[i]` (whole v registers; v30 breaks cycles).
+        fn fparallelMove(e: *const Self, dsts: []u5, srcs: []u5) !void {
+            var n = dsts.len;
+            var i: usize = 0;
+            while (i < n) {
+                if (dsts[i] == srcs[i]) {
+                    n -= 1;
+                    dsts[i] = dsts[n];
+                    srcs[i] = srcs[n];
+                } else i += 1;
+            }
+            while (n > 0) {
+                const free: ?usize = for (0..n) |k| {
+                    const blocked = for (0..n) |j| {
+                        if (j != k and srcs[j] == dsts[k]) break true;
+                    } else false;
+                    if (!blocked) break k;
+                } else null;
+                if (free) |k| {
+                    try e.w(enc.movV(dsts[k], srcs[k]));
+                    n -= 1;
+                    dsts[k] = dsts[n];
+                    srcs[k] = srcs[n];
+                } else {
+                    const r = srcs[0];
+                    try e.w(enc.movV(fs0, r));
+                    for (srcs[0..n]) |*s| if (s.* == r) {
+                        s.* = fs0;
+                    };
+                }
+            }
+        }
+        /// Emits instruction word `word` with a relocation of `sym` on it.
+        fn relocWord(e: *const Self, word: u32, kind: RelocKind, sym: u32) !void {
+            if (comptime !@hasField(Asm, "buf")) return error.UnsupportedType;
+            const at = e.a.buf.offset();
+            try e.w(word);
+            try e.a.buf.addReloc(.{ .at = at, .kind = kind, .sym = sym });
+        }
+        /// `bl sym` (relocation) or `blr` of the absolute address.
+        fn callTarget(e: *const Self, x: anytype) !void {
+            if (x.sym != ir.no_sym) return e.relocWord(enc.bl0, .a64_call26, x.sym);
+            try e.movImm(s0, x.addr);
+            try e.w(enc.blr(s0));
+        }
+        /// d = sp + off (`off` < 2^24: two `add` immediates, the high one shifted by 12).
+        fn addSp(e: *const Self, d: u5, off: u32) !void {
+            const imm12_bits = 12;
+            const hi: u12 = @intCast(off >> imm12_bits);
+            const lo: u12 = @truncate(off);
+            if (hi != 0) {
+                try e.w(enc.addImm(false, d, spr, hi, 1));
+                if (lo != 0) try e.w(enc.addImm(false, d, d, lo, 0));
+            } else try e.w(enc.addImm(false, d, spr, lo, 0));
+        }
+        /// d = d + k (any i32; s1 holds a constant out of the imm12 range).
+        fn addConst(e: *const Self, d: u5, k: i64) !void {
+            if (k == 0) return;
+            if (addImm(k)) |ai| return e.w(enc.addImm(ai.sub, d, d, ai.imm, ai.sh));
+            try e.movImm(s1, @bitCast(k));
+            try e.w(enc.rrr(enc.add_r, d, d, s1));
+        }
+
         // ---- branches ----
         const reach: u32 = (1 << 18) - 16;
         /// The b.cond/cbz range (±1 MiB) may not reach block `target` (`labels.len` = epilog).
@@ -1106,6 +1211,16 @@ fn Emitter(comptime Asm: type) type {
 
 /// Compiles `f` into `cb` through `a` (an `a64.AssemblerT(...)` instance on `cb`), not finalized.
 /// Functions with block parameters are first rewritten by `ir.Func.lowerBlockParams`.
+/// FP argument registers (v0..v7, AAPCS64).
+const fp_args = 8;
+
+/// A call with a float argument or result (registers only, GP and FP counted apart).
+fn typedCall(types: []const ir.Type, x: anytype) bool {
+    if (x.ret_ty != .i64) return true;
+    for (x.args) |v| if (rc.classOf(types[v]) == .fp) return true;
+    return false;
+}
+
 pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: Options) !Stats {
     var scratch_bytes: [2048]u8 = undefined;
     var temp_alloc = @import("../core/scratch.zig").Scratch.init(&scratch_bytes, backing);
@@ -1148,10 +1263,33 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
             const x = o.call;
             total +|= 12 *| @as(u32, @intCast(x.args.len));
             has_call = true;
-            out_args = @max(out_args, @as(u32, @intCast(x.args.len -| CC.args.len)));
+            if (typedCall(types, x)) {
+                // Float arguments: every argument in a register (no stack arguments).
+                var ng: usize = 0;
+                for (x.args) |v| ng += @intFromBool(rc.classOf(types[v]) == .gp);
+                if (ng > CC.args.len or x.args.len - ng > fp_args) return error.TooManyArgs;
+            } else out_args = @max(out_args, @as(u32, @intCast(x.args.len -| CC.args.len)));
         };
     }
     pre[nb] = total;
+    // Argument register of each parameter (GP and FP counted separately); typed signatures
+    // take register parameters only.
+    const preg = try A.alloc(u5, f.params);
+    {
+        var ng: u5 = 0;
+        var nf: u5 = 0;
+        for (preg, 0..) |*r, i| if (rc.classOf(f.paramType(i)) == .fp) {
+            if (nf == fp_args) return error.TooManyParams;
+            r.* = nf;
+            nf += 1;
+        } else {
+            if (ng == CC.args.len and f.param_types.len != 0) return error.TooManyParams;
+            r.* = if (ng < CC.args.len) ng else 0;
+            ng +|= 1;
+        };
+    }
+    const slot_offs = try A.alloc(u32, f.slots.items.len);
+    const slot_area = ir.slotOffsets(f, slot_offs);
     var an: Analysis = .{
         .cs = .{ .val = try A.alloc(i64, nv), .gen = try A.alloc(u32, nv) },
         .needs = try A.alloc(bool, nv),
@@ -1191,7 +1329,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
             @memset(ndefs, 0);
             count: for (f.blocks.items) |blk| for (blk.ops.items) |*o| {
                 const d = switch (o.*) {
-                    inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract => |x| x.dst,
+                    inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract, .slot, .addr => |x| x.dst,
                     .store, .br, .cbr, .bra, .cbra, .ret => continue,
                 };
                 if (an.cs.gen[d] != global) continue;
@@ -1210,8 +1348,8 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
     // Call-free functions keep register parameters where they arrive.
     var fixed: []const ?u8 = &.{};
     if (!has_call) {
-        const fx = try A.alloc(?u8, @min(f.params, CC.args.len, nv));
-        for (fx, 0..) |*x, i| x.* = if (gmask & (@as(ra.RegMask, 1) << @intCast(i)) != 0) @intCast(i) else null;
+        const fx = try A.alloc(?u8, if (f.param_types.len != 0) @min(f.params, nv) else @min(f.params, CC.args.len, nv));
+        for (fx, 0..) |*x, i| x.* = if (rc.classOf(f.paramType(i)) == .gp and gmask & (@as(ra.RegMask, 1) << preg[i]) != 0) preg[i] else null;
         fixed = fx;
     }
     const blocks = try buildBlocks(A, f);
@@ -1276,7 +1414,9 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
     const fsz: u32 = if (has_vec) 16 else 8;
     const out: u32 = std.mem.alignForward(u32, 8 * out_args, 16);
     const fbase: u32 = std.mem.alignForward(u32, out + 8 * gslots, fsz);
-    const frame64: u64 = std.mem.alignForward(u64, @as(u64, fbase) + @as(u64, fsz) * fslots, 16);
+    // Frame slots (`slot` ops) above the spill slots, at `sbase` (16-aligned, like sp).
+    const sbase: u64 = std.mem.alignForward(u64, @as(u64, fbase) + @as(u64, fsz) * fslots, ir.max_slot_align);
+    const frame64: u64 = std.mem.alignForward(u64, sbase + slot_area, 16);
     // `sub sp` takes a 24-bit frame in two shifted 12-bit immediates (see the prolog below).
     if (frame64 > 0xFFF000) return error.TooManySpills;
     const frame: u32 = @intCast(frame64);
@@ -1321,7 +1461,34 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
     };
 
     // ---- parameters ----
-    {
+    if (f.param_types.len != 0) {
+        // Typed signature: register parameters only (checked above), GP and FP apart.
+        var md: [CC.args.len]u5 = undefined;
+        var ms: [CC.args.len]u5 = undefined;
+        var nm: usize = 0;
+        var fd: [fp_args]u5 = undefined;
+        var fsr: [fp_args]u5 = undefined;
+        var nfm: usize = 0;
+        for (0..f.params) |i| if (rc.classOf(f.paramType(i)) == .fp) switch (flocs[i]) {
+            .stack => |k| try e.fslotAccess(false, preg[i], k),
+            .reg => |r| {
+                fd[nfm] = @intCast(r);
+                fsr[nfm] = preg[i];
+                nfm += 1;
+            },
+            .none => {},
+        } else switch (res.locs[i]) {
+            .stack => |k| try e.mem(false, .x, preg[i], spr, e.gslot(k)),
+            .reg => |r| {
+                md[nm] = @intCast(r);
+                ms[nm] = preg[i];
+                nm += 1;
+            },
+            .none => {},
+        };
+        try e.parallelMove(md[0..nm], ms[0..nm]);
+        try e.fparallelMove(fd[0..nfm], fsr[0..nfm]);
+    } else {
         const nreg = @min(f.params, CC.args.len);
         var md: [CC.args.len]u5 = undefined;
         var ms: [CC.args.len]u5 = undefined;
@@ -1470,7 +1637,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                     const base = try e.get(x.base, s1, false);
                     if (x.ty == .i64) {
                         const d = e.dst(x.dst);
-                        try e.mem(true, .x, d, base, x.disp);
+                        try e.mem(true, enc.memOfWidth(x.width, x.signed), d, base, x.disp);
                         try e.put(x.dst, d);
                     } else {
                         const d = e.fdst(x.dst, fs0);
@@ -1481,13 +1648,87 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                 .store => |x| {
                     if (x.ty == .i64) {
                         const src = if (cs.zero(x.src)) zr else try e.get(x.src, s0, true);
-                        try e.mem(false, .x, src, try e.get(x.base, s1, false), x.disp);
+                        try e.mem(false, enc.memOfWidth(x.width, false), src, try e.get(x.base, s1, false), x.disp);
                     } else {
                         const src = try e.fget(x.src, fs0);
                         try e.mem(false, enc.memOf(x.ty), src, try e.get(x.base, s1, false), x.disp);
                     }
                 },
-                .call => |x| {
+                .slot => |x| {
+                    cs.set(x.dst, null);
+                    if (an.needs[x.dst]) {
+                        const d = e.dst(x.dst);
+                        try e.addSp(d, @intCast(sbase + slot_offs[x.index]));
+                        try e.put(x.dst, d);
+                    }
+                },
+                .addr => |x| {
+                    cs.set(x.dst, null);
+                    if (an.needs[x.dst]) {
+                        const d = e.dst(x.dst);
+                        if (f.symbols.items[x.sym].direct) {
+                            try e.relocWord(enc.adrp(d), .a64_page21, x.sym);
+                            try e.relocWord(enc.addImm(false, d, d, 0, 0), .a64_pageoff12, x.sym);
+                        } else {
+                            try e.relocWord(enc.adrp(d), .a64_got_page21, x.sym);
+                            try e.relocWord(enc.ldstImm(true, .x, d, d, 0), .a64_got_pageoff12, x.sym);
+                        }
+                        try e.addConst(d, x.addend);
+                        try e.put(x.dst, d);
+                    }
+                },
+                .call => |x| if (typedCall(types, x)) {
+                    // Float arguments or result: registers only (GP and FP counted apart).
+                    var md: [CC.args.len]u5 = undefined;
+                    var ms: [CC.args.len]u5 = undefined;
+                    var nm: usize = 0;
+                    var fd: [fp_args]u5 = undefined;
+                    var fsr: [fp_args]u5 = undefined;
+                    var nfm: usize = 0;
+                    var gi: u5 = 0;
+                    var fi: u5 = 0;
+                    for (x.args) |v| if (rc.classOf(types[v]) == .fp) {
+                        if (flocs[v] == .reg) {
+                            fd[nfm] = fi;
+                            fsr[nfm] = @intCast(flocs[v].reg);
+                            nfm += 1;
+                        }
+                        fi += 1;
+                    } else {
+                        if (cs.cheap(v) == null and res.locs[v] == .reg) {
+                            md[nm] = gi;
+                            ms[nm] = @intCast(res.locs[v].reg);
+                            nm += 1;
+                        }
+                        gi += 1;
+                    };
+                    try e.parallelMove(md[0..nm], ms[0..nm]);
+                    try e.fparallelMove(fd[0..nfm], fsr[0..nfm]);
+                    gi = 0;
+                    fi = 0;
+                    for (x.args) |v| if (rc.classOf(types[v]) == .fp) {
+                        switch (flocs[v]) {
+                            .reg => {},
+                            .stack => |k| try e.fslotAccess(true, fi, k),
+                            .none => try e.w(enc.moviZero(fi)),
+                        }
+                        fi += 1;
+                    } else {
+                        if (cs.cheap(v)) |k| {
+                            try e.movImm(gi, @bitCast(k));
+                        } else switch (res.locs[v]) {
+                            .reg => {},
+                            .stack => |k| try e.mem(true, .x, gi, spr, e.gslot(k)),
+                            .none => try e.w(enc.movw(enc.movz, gi, 0, 0)),
+                        }
+                        gi += 1;
+                    };
+                    try e.callTarget(x);
+                    if (an.needs[x.dst]) {
+                        if (x.ret_ty != .i64) try e.fput(x.dst, 0) else try e.put(x.dst, 0);
+                    }
+                    cs.set(x.dst, null);
+                } else {
                     // Stack arguments first (x0..x7 still hold the register sources).
                     if (x.args.len > CC.args.len) for (x.args[CC.args.len..], 0..) |v, j| {
                         const r: u5 = if (cs.cheap(v)) |k| blk: {
@@ -1520,8 +1761,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                             .none => try e.w(enc.movw(enc.movz, ri, 0, 0)),
                         }
                     }
-                    try e.movImm(s0, x.addr);
-                    try e.w(enc.blr(s0));
+                    try e.callTarget(x);
                     if (an.needs[x.dst]) try e.put(x.dst, 0);
                     cs.set(x.dst, null);
                 },
@@ -1550,7 +1790,10 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                     }
                 },
                 .ret => |v| {
-                    if (cs.get(v)) |k| {
+                    if (rc.classOf(types[v]) == .fp) {
+                        const r = try e.fget(v, 0);
+                        if (r != 0) try e.w(enc.movV(0, r));
+                    } else if (cs.get(v)) |k| {
                         try e.movImm(0, @bitCast(k));
                     } else {
                         const r = try e.get(v, 0, true);

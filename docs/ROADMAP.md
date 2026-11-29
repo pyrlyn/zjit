@@ -24,6 +24,10 @@ Done and merged:
 - Benchmark regression tests (#64): `zig build bench-test` against a checked-in per-arch baseline,
   `zig build bench-update` to refresh it; see [bench/BENCH_TESTS.md](../bench/BENCH_TESTS.md).
 - CI (Linux, macOS, Windows; RISC-V under qemu-user).
+- Object files (`object.Module`): ELF64 (x86-64, AArch64) and Mach-O 64 (arm64, x86-64) with
+  relocations, symbols and `.rodata` / `.data.rel.ro` / `.data` / `.bss`; object-code IR (typed
+  float signatures and calls, frame slots, symbol addresses and calls, narrow memory) on the
+  x86-64 and AArch64 Compilers; see [OBJECT_FILES.md](OBJECT_FILES.md).
 
 ## Remaining, by priority
 
@@ -35,6 +39,8 @@ Done and merged:
 5. bc2jit / KXBC: calls, floats, more than four arguments; the ZKotlin side that emits KXBC is a
    separate change.
 6. Other architectures (MIPS, PowerPC64, LoongArch64, Wasm, AArch32) only if needed.
+7. Object files: DWARF line tables, unwind tables (`.eh_frame`, compact unwind), stack-passed
+   typed arguments, COFF.
 
 | Topic | Detailed plan |
 |---|---|
