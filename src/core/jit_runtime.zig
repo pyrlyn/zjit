@@ -44,7 +44,7 @@ const needs_icache_flush = switch (builtin.cpu.arch) {
 const use_map_jit = is_darwin and builtin.cpu.arch == .aarch64;
 const MAP_FAILED: usize = std.math.maxInt(usize);
 
-pub const Error = error{ MapFailed, ProtectFailed, OutOfBounds };
+pub const Error = error{ MapFailed, ProtectFailed, OutOfBounds, UnresolvedRelocations };
 
 pub const Function = struct {
     mem: []align(4096) u8,
@@ -106,6 +106,8 @@ pub fn trimCache() usize {
 /// Copies finalized code into an exclusively owned executable mapping. Released single-page
 /// mappings may be recycled; `Function.release` transfers ownership back to the runtime.
 pub fn add(cb: *const CodeBuffer) Error!Function {
+    // Symbol references are resolved by a linker (`object.Module`), never by the JIT.
+    if (cb.relocs.items.len != 0) return error.UnresolvedRelocations;
     const code = cb.code();
     const size = std.mem.alignForward(usize, @max(code.len, 1), page);
     const recycled = takeCached(size);
@@ -277,6 +279,7 @@ pub fn allocDual(min_size: usize) Error!DualFunction {
 
 /// Like `add`, but returns a dual mapping so the code can be patched later via `write`.
 pub fn addDual(cb: *const CodeBuffer) Error!DualFunction {
+    if (cb.relocs.items.len != 0) return error.UnresolvedRelocations;
     const code = cb.code();
     const f = try allocDual(code.len);
     f.write(0, code) catch unreachable; // allocDual sized the mapping for `code`

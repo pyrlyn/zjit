@@ -100,6 +100,13 @@ pub const SseToInt = enum { cvttss2si, cvttsd2si };
 /// xmm register number (0..15).
 pub const Xmm = u4;
 
+/// Narrow load: zero- or sign-extended to 64 bits.
+pub const LoadN = enum { zx8, sx8, zx16, sx16, zx32, sx32 };
+/// Narrow store: the low 8, 16 or 32 bits of the register.
+pub const StoreN = enum { b8, b16, b32 };
+/// Size of the disp32 / rel32 field a symbol relocation patches, at the end of the instruction.
+const rel32_field = 4;
+
 pub const Error = x.Error || generic.Error;
 
 /// Shift kind for `shiftRCl` (count in cl, masked to 6 bits by the CPU).
@@ -196,9 +203,19 @@ pub const Instr = union(enum) {
     /// `pmulld xmm, xmm` (SSE4.1). Only for callers that checked the CPU; a build gated
     /// without SSE4.1 (`-Dx86-features`) rejects it with `error.InvalidOperand`.
     pmulld: struct { Xmm, Xmm } align(1),
+    /// `call rel32` to symbol `sym` (relocation `x86_branch32`; object files only).
+    callSym: struct { u32 } align(1),
+    /// `mov r64, [rip + sym@GOTPCREL]` (relocation `x86_got_pcrel32`).
+    movGot: struct { Gp, u32 } align(1),
+    /// `lea r64, [rip + sym]` (relocation `x86_pcrel32`).
+    leaSym: struct { Gp, u32 } align(1),
+    /// `movzx/movsx/movsxd/mov r, m8/m16/m32`.
+    loadN: struct { LoadN, Gp, Mem } align(1),
+    /// `mov m8/m16/m32, r8/r16/r32`.
+    storeN: struct { StoreN, Mem, Gp } align(1),
 
     pub const comment_prefix: []const u8 = ";";
-    pub const special: []const []const u8 = &.{ "aluRR", "aluRM", "aluMR", "aluRI", "shiftRCl", "idivR", "cqo", "jcc", "jmp8", "jmp32", "jcc8", "jcc32", "sseRR", "sseRM", "sseMR", "movqXR", "movqRX", "cvtFromInt", "cvtToInt", "setcc", "movzxB", "sseRMop", "sseRRI", "sseRMI", "movdXR", "movdRX", "movsxd", "shiftRI", "neg", "zero32", "pmulld" };
+    pub const special: []const []const u8 = &.{ "aluRR", "aluRM", "aluMR", "aluRI", "shiftRCl", "idivR", "cqo", "jcc", "jmp8", "jmp32", "jcc8", "jcc32", "sseRR", "sseRM", "sseMR", "movqXR", "movqRX", "cvtFromInt", "cvtToInt", "setcc", "movzxB", "sseRMop", "sseRRI", "sseRMI", "movdXR", "movdRX", "movsxd", "shiftRI", "neg", "zero32", "pmulld", "callSym", "movGot", "leaSym", "loadN", "storeN" };
     pub fn emitSpecial(a: anytype, i: Instr, labels: []const core.Label) !void {
         switch (i) {
             inline else => |o, tag| try emitSpecialTyped(a, tag, o, labels),
@@ -269,6 +286,31 @@ pub const Instr = union(enum) {
                 inline else => |c| a.setcc(c, o[1]) catch |e| return mapGp(e),
             },
             .movzxB => a.movzx(.byte, o[0], o[1]) catch |e| return mapGp(e),
+            .callSym => {
+                try a.buf.emitBytes(&.{ 0xE8, 0, 0, 0, 0 });
+                try symReloc(a.buf, .x86_branch32, o[0]);
+            },
+            .movGot => {
+                a.inst(.mov, .{ gp.r64(o[0]), gp.rip(0, .q) }) catch |e| return mapGp(e);
+                try symReloc(a.buf, .x86_got_pcrel32, o[1]);
+            },
+            .leaSym => {
+                a.inst(.lea, .{ gp.r64(o[0]), gp.rip(0, .q) }) catch |e| return mapGp(e);
+                try symReloc(a.buf, .x86_pcrel32, o[1]);
+            },
+            .loadN => (switch (o[0]) {
+                .zx8 => a.inst(.movzx, .{ gp.r32(o[1]), gp.byte(o[2]) }),
+                .sx8 => a.inst(.movsx, .{ gp.r64(o[1]), gp.byte(o[2]) }),
+                .zx16 => a.inst(.movzx, .{ gp.r32(o[1]), gp.word(o[2]) }),
+                .sx16 => a.inst(.movsx, .{ gp.r64(o[1]), gp.word(o[2]) }),
+                .zx32 => a.inst(.mov, .{ gp.r32(o[1]), gp.dword(o[2]) }),
+                .sx32 => a.inst(.movsxd, .{ gp.r64(o[1]), gp.dword(o[2]) }),
+            }) catch |e| return mapGp(e),
+            .storeN => (switch (o[0]) {
+                .b8 => a.inst(.mov, .{ gp.byte(o[1]), gp.r8(o[2]) }),
+                .b16 => a.inst(.mov, .{ gp.word(o[1]), gp.r16(o[2]) }),
+                .b32 => a.inst(.mov, .{ gp.dword(o[1]), gp.r32(o[2]) }),
+            }) catch |e| return mapGp(e),
             .jmp8 => try rawBranch(a.buf, &.{0xEB}, true, labels[o[0].id]),
             .jmp32 => try rawBranch(a.buf, &.{0xE9}, false, labels[o[0].id]),
             .jcc8 => try rawBranch(a.buf, &.{0x70 + @as(u8, @backingInt(o[0]))}, true, labels[o[1].id]),
@@ -300,6 +342,13 @@ pub const Instr = union(enum) {
     }
     pub const formatInst = formatInstImpl;
 };
+
+/// Relocation of `sym` on the rel32/disp32 field that ends the instruction just emitted
+/// (addend -4: PC-relative to the end of the field, as in ELF RELA).
+fn symReloc(buf: *CodeBuffer, kind: core.RelocKind, sym: u32) Error!void {
+    const at: u32 = @intCast(buf.offset() - rel32_field);
+    try buf.addReloc(.{ .at = at, .kind = kind, .sym = sym, .addend = -rel32_field });
+}
 
 /// Branch with a size fixed by `shortenBranches` (bypasses the Assembler's choice).
 fn rawBranch(buf: *CodeBuffer, op: []const u8, short: bool, l: core.Label) Error!void {
@@ -381,6 +430,18 @@ fn formatInstImpl(gpa: std.mem.Allocator, out: *std.ArrayList(u8), i: Instr) !vo
         .callR => |o| try out.print(gpa, "call {s}", .{@tagName(o[0])}),
         .jmpR => |o| try out.print(gpa, "jmp {s}", .{@tagName(o[0])}),
         .callAbs => |o| try out.print(gpa, "call 0x{x}", .{o[0]}),
+        .callSym => |o| try out.print(gpa, "call @{d}", .{o[0]}),
+        .movGot => |o| try out.print(gpa, "mov {s}, [rip + @{d}@GOTPCREL]", .{ @tagName(o[0]), o[1] }),
+        .leaSym => |o| try out.print(gpa, "lea {s}, [rip + @{d}]", .{ @tagName(o[0]), o[1] }),
+        .loadN => |o| {
+            try out.print(gpa, "{s} {s}, ", .{ @tagName(o[0]), @tagName(o[1]) });
+            try fmtMem(gpa, out, o[2]);
+        },
+        .storeN => |o| {
+            try out.print(gpa, "mov.{s} ", .{@tagName(o[0])});
+            try fmtMem(gpa, out, o[1]);
+            try out.print(gpa, ", {s}", .{@tagName(o[2])});
+        },
         .jmp, .jmp8, .jmp32 => |o| try out.print(gpa, "jmp{s} L{d}", .{ bsuf(i), o[0].id }),
         .call => |o| try out.print(gpa, "call L{d}", .{o[0].id}),
         .jcc, .jcc8, .jcc32 => |o| try out.print(gpa, "j{s}{s} L{d}", .{ @tagName(o[0]), bsuf(i), o[1].id }),
@@ -471,6 +532,7 @@ pub fn shortenBranches(b: *Builder) !void {
                 else => {
                     scratch.len = 0;
                     scratch.fixups.clearRetainingCapacity();
+                    scratch.relocs.clearRetainingCapacity();
                     try Builder.emitInst(A.init(&scratch), in.*, labels);
                     sizes[it] = @intCast(scratch.len);
                 },
@@ -537,6 +599,7 @@ pub fn serializeShortened(b: *Builder, cb: *CodeBuffer) !void {
     for (labels) |*l| l.* = try cb.newLabel();
     const a = x.AssemblerT(.{ .validate = true }).init(cb);
     const fix0 = cb.fixups.items.len;
+    const rel0 = cb.relocs.items.len;
     const start = cb.offset();
     const isBranch = struct {
         inline fn f(d: Node.Data) bool {
@@ -616,6 +679,7 @@ pub fn serializeShortened(b: *Builder, cb: *CodeBuffer) !void {
     // buffer (growth only keeps the bytes below `len`).
     try cb.ensure(end - compact_end);
     var k = fix_end;
+    var kr = cb.relocs.items.len;
     var next_off = end; // final offset of the node after `it`
     var cpos = compact_end; // compact offset of the node after `it`
     it = b.last;
@@ -630,6 +694,9 @@ pub fn serializeShortened(b: *Builder, cb: *CodeBuffer) !void {
             while (k > fix0 and cb.fixups.items[k - 1].at >= cpos) : (k -= 1) {
                 cb.fixups.items[k - 1].at += shift;
                 cb.fixups.items[k - 1].base += shift;
+            }
+            while (kr > rel0 and cb.relocs.items[kr - 1].at >= cpos) : (kr -= 1) {
+                cb.relocs.items[kr - 1].at += @intCast(shift);
             }
             next_off = off;
             continue;

@@ -21,8 +21,10 @@ is never miscompiled. The supported set is `reg_classes.support`.
   type; `i64` values are GP class, `f32`/`f64` FP class. Each class runs the existing linear-scan
   allocator separately over the same instruction positions, so call sites, positions and spill
   slots line up. FP spill slots follow the GP ones in the frame.
-- **ABI**: IR parameters, call arguments and `ret` are `i64`, so float values never cross the
-  ABI in registers. The FP run has no callee-saved registers: a float live across a call is
+- **ABI**: without a typed signature, IR parameters, call arguments and `ret` are `i64`, so
+  float values never cross the ABI in registers. Typed signatures (`func f 2 f64 i64 -> f64`)
+  and typed calls (`call.f64 @sym`, float arguments) pass floats in xmm0..7 / v0..7, GP and FP
+  arguments counted separately, registers only ([OBJECT_FILES.md](OBJECT_FILES.md)). The FP run has no callee-saved registers: a float live across a call is
   spilled (8-byte slot).
 - **x86-64**: SSE/SSE2 scalar forms (`addss`, `minss`, `ucomiss`, `movss`, `movq`, ...) as
   Builder nodes (`sseRR`, `sseRM`, `sseMR`, `movqXR`, ...), encoded by the shared vector table.

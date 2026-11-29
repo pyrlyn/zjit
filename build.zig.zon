@@ -1,0 +1,10 @@
+// Package manifest: lets other Zig projects depend on zjit and import the `pyrlyn_jit` module.
+.{
+    .name = .zjit,
+    .version = "0.4.0",
+    .fingerprint = 0x83d1b4d9d15b12b6,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{},
+    // The whole repository: build.zig configures steps over all of it.
+    .paths = .{""},
+}

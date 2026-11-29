@@ -282,6 +282,50 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run_capi.step);
         b.step("test-capi", "Build and run the C ABI tests (tests/c)").dependOn(&run_capi.step);
     }
+    // Object files (src/core/object.zig): tests/objects/gen.zig writes one per target, Zig's
+    // linker links each with tests/objects/main.c, the host's executable runs.
+    {
+        const objects_step = b.step("test-objects", "Write ELF/Mach-O objects (x86-64, AArch64), link them with a C driver, run the host one (native -Dtarget only)");
+        // The generator runs at build time: it needs the module built for the host.
+        const native_build = target.query.isNative();
+        const gen = b.addExecutable(.{ .name = "objgen", .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/objects/gen.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "pyrlyn_jit", .module = pyrlyn_jit }},
+        }) });
+        const host = b.graph.host.result;
+        const Obj = struct { format: []const u8, arch: []const u8, query: []const u8 };
+        const objs = [_]Obj{
+            .{ .format = "elf", .arch = "x86_64", .query = "x86_64-linux-musl" },
+            .{ .format = "elf", .arch = "aarch64", .query = "aarch64-linux-musl" },
+            .{ .format = "macho", .arch = "aarch64", .query = "aarch64-macos" },
+            .{ .format = "macho", .arch = "x86_64", .query = "x86_64-macos" },
+        };
+        for (objs) |o| {
+            const q = std.Target.Query.parse(.{ .arch_os_abi = o.query }) catch unreachable;
+            const rt = b.resolveTargetQuery(q);
+            const darwin = rt.result.os.tag.isDarwin();
+            // Mach-O executables link against the macOS SDK: only on macOS hosts.
+            if (darwin and !host.os.tag.isDarwin()) continue;
+            if (host.os.tag == .windows or !native_build) continue;
+            const run_gen = b.addRunArtifact(gen);
+            const obj = run_gen.addOutputFileArg(b.fmt("{s}-{s}.o", .{ o.format, o.arch }));
+            run_gen.addArgs(&.{ o.format, o.arch });
+            const m = b.createModule(.{ .target = rt, .optimize = .Debug, .link_libc = true });
+            m.addCSourceFile(.{ .file = b.path("tests/objects/main.c"), .flags = &.{ "-std=c11", "-Wall", "-Werror" } });
+            m.addObjectFile(obj);
+            const exe = b.addExecutable(.{ .name = b.fmt("objtest-{s}-{s}", .{ o.format, o.arch }), .root_module = m });
+            const native = rt.result.cpu.arch == host.cpu.arch and darwin == host.os.tag.isDarwin();
+            if (native) {
+                const run = b.addRunArtifact(exe);
+                run.expectStdOutEqual("hello from zjit\nhello from zjit\nok 45 1\n");
+                objects_step.dependOn(&run.step);
+            } else objects_step.dependOn(&exe.step);
+            objects_step.dependOn(&b.addInstallFile(obj, b.fmt("objects/{s}-{s}.o", .{ o.format, o.arch })).step);
+        }
+        if (native_build and host.os.tag != .windows) test_step.dependOn(objects_step);
+    }
     const examples_step = b.step("examples", "Build and run examples/{c,cpp,zig} (+ rust with -Drust=true)");
     {
         const m = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });

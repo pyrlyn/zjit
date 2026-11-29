@@ -153,7 +153,7 @@ fn buildInput(comptime compact: bool, A: std.mem.Allocator, f: *const ir.Func, t
             switch (o.*) {
                 .br => {},
                 .ret => |v| p.add(v),
-                inline .@"const", .fconst => |x| def = x.dst,
+                inline .@"const", .fconst, .slot, .addr => |x| def = x.dst,
                 .copy => |x| {
                     p.add(x.src);
                     def = x.dst;

@@ -300,7 +300,7 @@ fn mapped(a: std.mem.Allocator, vs: []const ir.VReg, m: []const ir.VReg) std.mem
 fn cloneOp(a: std.mem.Allocator, op: ir.Op, m: []const ir.VReg, base: u32) std.mem.Allocator.Error!ir.Op {
     var o = op;
     switch (o) {
-        .@"const", .fconst => {},
+        .@"const", .fconst, .slot, .addr => {},
         inline .copy, .cvt, .splat, .extract => |*x| x.src = m[x.src],
         inline .arith, .typed, .fcmp => |*x| {
             x.a = m[x.a];
