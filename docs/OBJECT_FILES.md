@@ -30,7 +30,9 @@ const bytes = try m.write(gpa); // the .o file
 | Data addresses | `R_X86_64_64`, `R_AARCH64_ABS64` (explicit addends) | `*_RELOC_UNSIGNED` (implicit addends) |
 
 - Symbols: `Module.symbol(name)` creates or finds a symbol; it stays undefined (imported) until
-  `addFunc` / `addCode` / `addData` / `addBss` defines it, `local` or `global`. Mach-O names get
+  `addFunc` / `addCode` / `addData` / `addBss` defines it, `local`, `global` or `weak`
+  (`STB_WEAK` / `N_WEAK_DEF`); `Module.hide(sym)` gives a defined non-local symbol hidden
+  visibility (`STV_HIDDEN` / `N_PEXT`). Mach-O names get
   the C `_` prefix in the writer. Symbol tables are ordered locals, defined globals, undefined
   (each by name). A second definition is `error.DuplicateSymbol`.
 - `addFunc` compiles with the Compiler of the module's architecture and maps the function's
@@ -91,6 +93,17 @@ clang -arch x86_64 -o t tests/objects/main.c zig-out/objects/macho-x86_64.o && .
   so `addFunc` for x86-64 is refused on Windows hosts.
 - No stack-passed arguments in typed signatures or calls, no aggregates passed by value (pass
   pointers to slots), no 128-bit integers, no indirect calls through a register, no TLS, no
-  weak or hidden symbols, no COMDAT/sections per function.
+  COMDAT/sections per function.
 - No `udiv`/`urem`/integer compare-to-value ops in the IR; producers emulate them with
   branches.
+
+## Using zjit as a Zig package
+
+The repository has a `build.zig.zon`, so another Zig project can depend on it and import the
+`pyrlyn_jit` module:
+
+```zig
+// build.zig.zon: .dependencies = .{ .zjit = .{ .url = "git+https://github.com/pyrlyn/zjit#<commit>", .hash = "..." } }
+const zjit = b.dependency("zjit", .{ .target = target, .optimize = optimize, .bc2jit = false });
+exe.root_module.addImport("pyrlyn_jit", zjit.module("pyrlyn_jit"));
+```
