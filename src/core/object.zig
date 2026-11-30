@@ -1057,8 +1057,12 @@ fn elfSection(o: []const u8, name: []const u8) ?struct { u64, u64, u32 } {
     return null;
 }
 
+/// The architectures `addFunc` compiles for on this host (the x86-64 Compiler follows the host's calling-convention
+/// family, so a Windows host has only AArch64).
+const func_arches: []const Arch = if (@import("builtin").os.tag == .windows) &.{.aarch64} else &.{ .x86_64, .aarch64 };
+
 test "object: unwind tables and LSDAs (ELF)" {
-    for ([_]Arch{ .x86_64, .aarch64 }) |arch| {
+    for (func_arches) |arch| {
         var m = Module.init(t.allocator, .{ .format = .elf, .arch = arch });
         defer m.deinit();
         var f = try ir.parse(t.allocator, pad_src);
@@ -1091,7 +1095,7 @@ test "object: unwind tables and LSDAs (ELF)" {
 }
 
 test "object: compact unwind entries (Mach-O)" {
-    for ([_]Arch{ .x86_64, .aarch64 }) |arch| {
+    for (func_arches) |arch| {
         var m = Module.init(t.allocator, .{ .format = .macho, .arch = arch });
         defer m.deinit();
         var f = try ir.parse(t.allocator, pad_src);
