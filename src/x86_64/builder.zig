@@ -205,6 +205,12 @@ pub const Instr = union(enum) {
     pmulld: struct { Xmm, Xmm } align(1),
     /// `call rel32` to symbol `sym` (relocation `x86_branch32`; object files only).
     callSym: struct { u32 } align(1),
+    /// `mov rdi, [rip + sym@TLVP]; call [rdi]`: the address of Mach-O thread-local `sym` in
+    /// rax (relocation `x86_tlv_pcrel32`).
+    tlvSym: struct { u32 } align(1),
+    /// The ELF general dynamic sequence `lea rdi, [rip + sym@TLSGD]; call __tls_get_addr@PLT`
+    /// (padded to 16 bytes with prefixes, for linker relaxation): the address in rax.
+    tlsGd: struct { u32 } align(1),
     /// `mov r64, [rip + sym@GOTPCREL]` (relocation `x86_got_pcrel32`).
     movGot: struct { Gp, u32 } align(1),
     /// `lea r64, [rip + sym]` (relocation `x86_pcrel32`).
@@ -215,7 +221,7 @@ pub const Instr = union(enum) {
     storeN: struct { StoreN, Mem, Gp } align(1),
 
     pub const comment_prefix: []const u8 = ";";
-    pub const special: []const []const u8 = &.{ "aluRR", "aluRM", "aluMR", "aluRI", "shiftRCl", "idivR", "cqo", "jcc", "jmp8", "jmp32", "jcc8", "jcc32", "sseRR", "sseRM", "sseMR", "movqXR", "movqRX", "cvtFromInt", "cvtToInt", "setcc", "movzxB", "sseRMop", "sseRRI", "sseRMI", "movdXR", "movdRX", "movsxd", "shiftRI", "neg", "zero32", "pmulld", "callSym", "movGot", "leaSym", "loadN", "storeN" };
+    pub const special: []const []const u8 = &.{ "aluRR", "aluRM", "aluMR", "aluRI", "shiftRCl", "idivR", "cqo", "jcc", "jmp8", "jmp32", "jcc8", "jcc32", "sseRR", "sseRM", "sseMR", "movqXR", "movqRX", "cvtFromInt", "cvtToInt", "setcc", "movzxB", "sseRMop", "sseRRI", "sseRMI", "movdXR", "movdRX", "movsxd", "shiftRI", "neg", "zero32", "pmulld", "callSym", "tlvSym", "tlsGd", "movGot", "leaSym", "loadN", "storeN" };
     pub fn emitSpecial(a: anytype, i: Instr, labels: []const core.Label) !void {
         switch (i) {
             inline else => |o, tag| try emitSpecialTyped(a, tag, o, labels),
@@ -289,6 +295,17 @@ pub const Instr = union(enum) {
             .callSym => {
                 try a.buf.emitBytes(&.{ 0xE8, 0, 0, 0, 0 });
                 try symReloc(a.buf, .x86_branch32, o[0]);
+            },
+            .tlvSym => {
+                try a.buf.emitBytes(&.{ 0x48, 0x8B, 0x3D, 0, 0, 0, 0 });
+                try symReloc(a.buf, .x86_tlv_pcrel32, o[0]);
+                try a.buf.emitBytes(&.{ 0xFF, 0x17 });
+            },
+            .tlsGd => {
+                // The call's relocation comes from the object writer (`x86_tlsgd_pcrel32`).
+                try a.buf.emitBytes(&.{ 0x66, 0x48, 0x8D, 0x3D, 0, 0, 0, 0 });
+                try symReloc(a.buf, .x86_tlsgd_pcrel32, o[0]);
+                try a.buf.emitBytes(&.{ 0x66, 0x66, 0x48, 0xE8, 0, 0, 0, 0 });
             },
             .movGot => {
                 a.inst(.mov, .{ gp.r64(o[0]), gp.rip(0, .q) }) catch |e| return mapGp(e);
@@ -431,6 +448,8 @@ fn formatInstImpl(gpa: std.mem.Allocator, out: *std.ArrayList(u8), i: Instr) !vo
         .jmpR => |o| try out.print(gpa, "jmp {s}", .{@tagName(o[0])}),
         .callAbs => |o| try out.print(gpa, "call 0x{x}", .{o[0]}),
         .callSym => |o| try out.print(gpa, "call @{d}", .{o[0]}),
+        .tlvSym => |o| try out.print(gpa, "mov rdi, [rip + @{d}@TLVP]; call [rdi]", .{o[0]}),
+        .tlsGd => |o| try out.print(gpa, "lea rdi, [rip + @{d}@TLSGD]; call __tls_get_addr@PLT", .{o[0]}),
         .movGot => |o| try out.print(gpa, "mov {s}, [rip + @{d}@GOTPCREL]", .{ @tagName(o[0]), o[1] }),
         .leaSym => |o| try out.print(gpa, "lea {s}, [rip + @{d}]", .{ @tagName(o[0]), o[1] }),
         .loadN => |o| {

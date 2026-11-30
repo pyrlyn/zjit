@@ -190,6 +190,11 @@ pub const Op = union(enum) {
         dst2: VReg = no_vreg,
         /// Landing pad block of an exception thrown by the callee (`no_block`: none).
         unwind: u32 = no_block,
+        /// `tlsaddr @sym`: no callee and no arguments; `dst` is the address of the thread-local
+        /// variable `sym` for the calling thread. The access sequences of every target call
+        /// (Mach-O `tlv_get_addr`, ELF `__tls_get_addr` or a TLS descriptor), so it clobbers
+        /// what a call does.
+        tls: bool = false,
 
         /// The arguments proper: `args` without an indirect callee.
         pub fn params(c: @This()) []const VReg {
@@ -197,7 +202,7 @@ pub const Op = union(enum) {
         }
         /// Uses the object-code extensions (indirect callee, pair result, indirect result).
         pub fn extended(c: @This()) bool {
-            return c.indirect or c.sret or c.dst2 != no_vreg;
+            return c.indirect or c.sret or c.dst2 != no_vreg or c.tls;
         }
     },
     /// Address of frame slot `index` (`Func.slots`).
@@ -538,7 +543,7 @@ pub const Func = struct {
         f.num_vregs = @max(f.num_vregs, hi);
     }
 
-    pub const VerifyError = error{ EmptyFunction, MissingTerminator, TerminatorNotLast, BadBlock, BadVReg, TooManyArgs, ArgCountMismatch, MultipleDefs, BadSlot, BadSymbol, BadWidth, BadPad, BadLoc };
+    pub const VerifyError = error{ EmptyFunction, MissingTerminator, TerminatorNotLast, BadBlock, BadVReg, TooManyArgs, ArgCountMismatch, MultipleDefs, BadSlot, BadSymbol, BadWidth, BadPad, BadLoc, BadTls };
     /// Structural checks: every block ends with exactly one terminator, branch targets exist,
     /// vregs are in range, calls carry at most `max_args` and edges `max_edge_args` arguments.
     pub fn verify(f: *const Func) VerifyError!void {
@@ -582,6 +587,11 @@ pub const Func = struct {
                 // The callee address and the indirect-result address are operands.
                 if (x.args.len < @as(usize, @intFromBool(x.indirect)) + @intFromBool(x.sret)) return error.ArgCountMismatch;
                 if (x.unwind != no_block and x.unwind >= fb.len) return error.BadBlock;
+                if (x.tls) {
+                    if (x.args.len != 0 or x.indirect or x.sret or x.dst2 != no_vreg) return error.ArgCountMismatch;
+                    if (x.sym == no_sym) return error.BadSymbol;
+                    if (x.ret_ty != .i64 or x.unwind != no_block) return error.BadTls;
+                }
             },
             .br => {
                 if (x >= fb.len) return error.BadBlock;
@@ -1212,7 +1222,9 @@ pub const Func = struct {
                     .cvt => |x| try out.print(gpa, "v{d} = cvt.{s}.{s} v{d}", .{ x.dst, @tagName(x.to), @tagName(x.from), x.src }),
                     .splat => |x| try out.print(gpa, "v{d} = splat.{s} v{d}", .{ x.dst, @tagName(x.ty), x.src }),
                     .extract => |x| try out.print(gpa, "v{d} = extract.{s} v{d} {d}", .{ x.dst, @tagName(x.ty), x.src, x.lane }),
-                    .call => |x| {
+                    .call => |x| if (x.tls) {
+                        try out.print(gpa, "v{d} = tlsaddr @{s}", .{ x.dst, f.symName(x.sym).name });
+                    } else {
                         if (x.dst2 != no_vreg)
                             try out.print(gpa, "v{d}, v{d} = call.{s}.{s} ", .{ x.dst, x.dst2, @tagName(x.ret_ty), @tagName(x.ret2_ty) })
                         else
@@ -1485,6 +1497,11 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             const mn, const sfx = splitMn(full);
             if (std.mem.eql(u8, mn, "call")) break :blk2 try parseCall(&f, &names, dst, dst2, sfx, &it);
             if (dst2 != no_vreg) return error.Syntax;
+            if (std.mem.eql(u8, mn, "tlsaddr")) {
+                const tok = it.next() orelse return error.Syntax;
+                if (sfx.len != 0 or tok.len < 2 or tok[0] != '@' or it.next() != null) return error.Syntax;
+                break :blk2 .{ .call = .{ .dst = dst, .addr = 0, .args = &.{}, .sym = try f.symbol(tok[1..], false), .tls = true } };
+            }
             if (std.mem.eql(u8, mn, "landingpad")) {
                 if (sfx.len != 0 and !std.mem.eql(u8, sfx, "catch")) return error.Syntax;
                 break :blk2 .{ .landingpad = .{ .dst = dst, .catch_all = sfx.len != 0 } };
@@ -2418,6 +2435,38 @@ test "ir: landing pads - text, verify, live-in check" {
     }
     try t.expectError(error.UnknownLabel, parse(t.allocator, "func f 1\ne:\n  v1 = call @g v0 unwind nowhere\n  ret v1\n"));
     try t.expectError(error.Syntax, parse(t.allocator, "func f 1\ne:\n  v1 = landingpad.cleanup\n  ret v1\n"));
+}
+
+test "ir: tlsaddr - text, verify" {
+    const src =
+        \\func f 0
+        \\e:
+        \\  v0 = tlsaddr @x
+        \\  v1 = load v0 0
+        \\  ret v1
+        \\
+    ;
+    var f = try parse(t.allocator, src);
+    defer f.deinit();
+    try f.verify();
+    try t.expect(f.needsObject());
+    const c = f.blocks.items[0].ops.items[0].call;
+    try t.expect(c.tls and c.args.len == 0 and std.mem.eql(u8, f.symName(c.sym).name, "x"));
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(t.allocator);
+    try f.print(t.allocator, &out);
+    try t.expectEqualStrings(src, out.items);
+    try t.expectError(error.Syntax, parse(t.allocator, "func f 0\ne:\n  v0 = tlsaddr x\n  ret v0\n"));
+    try t.expectError(error.Syntax, parse(t.allocator, "func f 0\ne:\n  v0 = tlsaddr @x @y\n  ret v0\n"));
+    // A thread-local access has no arguments and lands in no pad.
+    var g = try parse(t.allocator, src);
+    defer g.deinit();
+    const op = &g.blocks.items[0].ops.items[0].call;
+    op.args = &.{1};
+    try t.expectError(error.ArgCountMismatch, g.verify());
+    op.args = &.{};
+    op.ret_ty = .f64;
+    try t.expectError(error.BadTls, g.verify());
 }
 
 test "ir: source positions - text, verify, block parameter lowering" {

@@ -18,6 +18,9 @@ const object = jit.object;
 /// `catcher(f, count, x)` calls `guarded`, its catch-all pad returns -1; `relay` calls
 /// `guarded` without a pad (the exception passes); `keep(f, x)` holds six values in
 /// callee-saved registers across `f(x)` (no personality: unwound through).
+/// Thread-locals: `tls_bump()` increments this thread's `tls_counter` (defined here, 40 in
+/// every thread) and returns it; `tls_c(x)` returns `x * 3 + c_tls` (C's `_Thread_local`),
+/// `x * 3` kept across the access.
 const funcs = [_]struct { name: []const u8, src: []const u8, binding: object.Binding }{
     .{ .name = "answer", .binding = .global, .src =
     \\func answer 1
@@ -107,6 +110,26 @@ const funcs = [_]struct { name: []const u8, src: []const u8, binding: object.Bin
     \\  v3 = call @guarded v0 v1 v2
     \\  ret v3
     },
+    .{ .name = "tls_bump", .binding = .global, .src =
+    \\func tls_bump 0
+    \\e:
+    \\  v0 = tlsaddr @tls_counter
+    \\  v1 = load v0 0
+    \\  v2 = const 1
+    \\  v3 = add v1 v2
+    \\  store v0 0 v3
+    \\  ret v3
+    },
+    .{ .name = "tls_c", .binding = .global, .src =
+    \\func tls_c 1
+    \\e:
+    \\  v1 = const 3
+    \\  v2 = mul v0 v1
+    \\  v3 = tlsaddr @c_tls
+    \\  v4 = load v3 0
+    \\  v5 = add v4 v2
+    \\  ret v5
+    },
     .{ .name = "keep", .binding = .global, .src =
     \\func keep 2
     \\e:
@@ -154,6 +177,7 @@ pub fn main(init: std.process.Init) !void {
     // `ptrs[0]` = &msg, `ptrs[1]` = &answer + 0 (absolute relocations in read-only data).
     try m.addData(try m.symbol("ptrs"), .global, .relro, &@as([16]u8, @splat(0)), 8, &.{ .{ .at = 0, .sym = msg }, .{ .at = 8, .sym = try m.symbol("answer") } });
     try m.addBss(try m.symbol("counter"), .global, 8, 8);
+    try m.addTls(try m.symbol("tls_counter"), .global, &.{ 40, 0, 0, 0, 0, 0, 0, 0 }, 8, &.{});
     const bytes = try m.write(gpa);
     defer gpa.free(bytes);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = args[1], .data = bytes });

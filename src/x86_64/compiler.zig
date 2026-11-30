@@ -162,6 +162,9 @@ pub const Options = struct {
     sse41: ?bool = null,
     /// Reports the frame and the call sites (object files; with `shorten_branches`).
     unwind: ?*unwind.Info = null,
+    /// The object format's thread-local access sequence (`ir` `tlsaddr`): Mach-O TLV
+    /// descriptors, otherwise ELF general dynamic. The host's by default.
+    macho: bool = @import("builtin").os.tag.isDarwin(),
 };
 
 pub const Stats = struct {
@@ -640,6 +643,7 @@ fn lowerInto(backing: std.mem.Allocator, f0: *const ir.Func, b: anytype, opts: O
         .slot_offs = slot_offs,
         .send = send,
         .uw = if (comptime tracksUnwind(@TypeOf(b))) opts.unwind else null,
+        .macho = opts.macho,
         .gpa = backing,
     };
     if (opts.unwind != null and !comptime tracksUnwind(@TypeOf(b))) return error.UnsupportedUnwind;
@@ -807,6 +811,8 @@ fn Lowering(comptime B: type) type {
         send: u32,
         /// `Options.unwind`: call sites hold label ids (`Stream`) until `compile` resolves them.
         uw: ?*unwind.Info,
+        /// `Options.macho`.
+        macho: bool,
         gpa: std.mem.Allocator,
 
         /// Code offset in the function, final before the first branch (the prolog).
@@ -1615,6 +1621,8 @@ fn Lowering(comptime B: type) type {
             const site = try s.mark();
             if (c.indirect) {
                 try b.emit(.callR, .{s1});
+            } else if (c.tls) {
+                if (s.macho) try b.emit(.tlvSym, .{c.sym}) else try b.emit(.tlsGd, .{c.sym});
             } else if (c.sym != ir.no_sym) try b.emit(.callSym, .{c.sym}) else try b.emit(.callAbs, .{c.addr});
             try s.callSite(c, site);
             if (stack != 0) try b.emit(.addRI, .{ .rsp, @intCast(stack) });

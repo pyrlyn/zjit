@@ -237,6 +237,10 @@ pub const enc = struct {
     }
     /// bl #0 (target filled in by a relocation).
     pub const bl0: u32 = 0x94000000;
+    /// mrs x<t>, tpidr_el0 (the thread pointer).
+    pub fn mrsTpidr(rt: u5) u32 {
+        return 0xD53BD040 | u(rt);
+    }
     pub fn memOf(tp: ir.Type) Mem {
         return switch (tp) {
             .i64 => .x,
@@ -1192,6 +1196,26 @@ fn Emitter(comptime Asm: type) type {
             try e.movImm(s0, x.addr);
             try e.w(enc.blr(s0));
         }
+        /// `tlsaddr`: the address of thread-local `sym` in x0, through the Mach-O TLV
+        /// descriptor (`ldr x16, [x0]; blr x16` calls its thunk with x0 = descriptor) or an ELF
+        /// TLS descriptor (`blr x1` gives the offset from the thread pointer).
+        fn tlsAccess(e: *const Self, apple: bool, sym: u32) !void {
+            const x0: u5 = 0;
+            const x1: u5 = 1;
+            if (apple) {
+                try e.relocWord(enc.adrp(x0), .a64_tlvp_page21, sym);
+                try e.relocWord(enc.ldstImm(true, .x, x0, x0, 0), .a64_tlvp_pageoff12, sym);
+                try e.w(enc.ldstImm(true, .x, s0, x0, 0));
+                try e.w(enc.blr(s0));
+            } else {
+                try e.relocWord(enc.adrp(x0), .a64_tlsdesc_page21, sym);
+                try e.relocWord(enc.ldstImm(true, .x, x1, x0, 0), .a64_tlsdesc_ld64_lo12, sym);
+                try e.relocWord(enc.addImm(false, x0, x0, 0, 0), .a64_tlsdesc_add_lo12, sym);
+                try e.relocWord(enc.blr(x1), .a64_tlsdesc_call, sym);
+                try e.w(enc.mrsTpidr(x1));
+                try e.w(enc.rrr(enc.add_r, x0, x1, x0));
+            }
+        }
         /// Which known values `regMoves` materializes: `cheap` ones (a call: the analysis gave
         /// the others registers) or `any` (`ret`).
         const Fold = enum { cheap, any };
@@ -1884,7 +1908,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                     }
                     try e.regMoves(cs, ps, places[0..ps.len], .cheap);
                     const c0 = if (can_track) a.buf.offset() else 0;
-                    if (x.indirect) try e.w(enc.blr(s1)) else try e.callTarget(x);
+                    if (x.indirect) try e.w(enc.blr(s1)) else if (x.tls) try e.tlsAccess(opts.apple, x.sym) else try e.callTarget(x);
                     if (uw) |u| try callSite(backing, u, f, x, c0 - fstart, a.buf.offset() - fstart);
                     // Results: the second one through a scratch register (the first one's
                     // destination may be the second result register).

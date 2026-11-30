@@ -40,8 +40,8 @@ Done and merged:
    separate change.
 6. Other architectures (MIPS, PowerPC64, LoongArch64, Wasm, AArch32) only if needed.
 7. Object files: COFF; DWARF variables and types (unwind tables, landing pads, line tables,
-   indirect calls, pair and indirect results and stack-passed typed arguments are done:
-   docs/OBJECT_FILES.md).
+   indirect calls, pair and indirect results, stack-passed typed arguments and thread-local
+   storage are done: docs/OBJECT_FILES.md).
 
 | Topic | Detailed plan |
 |---|---|

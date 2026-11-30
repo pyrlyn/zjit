@@ -46,6 +46,19 @@ pub const RelocKind = enum(u8) {
     a64_got_page21,
     /// AArch64 `ldr x` of the symbol's GOT entry (low 12 bits, scaled by 8).
     a64_got_pageoff12,
+    /// Thread-local access (`ir` `tlsaddr`), Mach-O x86-64: `mov rdi, [rip + sym@TLVP]`.
+    x86_tlv_pcrel32,
+    /// ELF x86-64 general dynamic: `lea rdi, [rip + sym@TLSGD]` of the fixed 16-byte
+    /// sequence; the writer adds the `call __tls_get_addr@PLT` 8 bytes after the field.
+    x86_tlsgd_pcrel32,
+    /// Mach-O AArch64: `adrp` / `ldr` of the page and offset of the TLV descriptor of `sym`.
+    a64_tlvp_page21,
+    a64_tlvp_pageoff12,
+    /// ELF AArch64 TLS descriptors: `adrp`, `ldr`, `add` and the `blr` of the sequence.
+    a64_tlsdesc_page21,
+    a64_tlsdesc_ld64_lo12,
+    a64_tlsdesc_add_lo12,
+    a64_tlsdesc_call,
     /// A 64-bit absolute address in data (`object.Module` data relocations).
     abs64,
     /// A 32-bit absolute value in data (ELF: section offsets in debug information).
