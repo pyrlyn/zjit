@@ -31,6 +31,11 @@
 //! - Frame: `push rbp; mov rbp, rsp` only with stack slots or stack parameters; callee-saved
 //!   registers are pushed only when used; a leaf function without either has no frame at all.
 //!   The epilog is inlined at every `ret`. rsp is 16-aligned at calls.
+//! - Unwinding (`Options.unwind`, with `shorten_branches`): every function that calls or
+//!   saves registers gets the rbp frame (the compact unwind RBP_FRAME layout); the frame
+//!   layout and every call instruction with its landing pad are reported
+//!   (`core/unwind.zig`). A landing pad resets rsp from rbp (calls move it) and moves the
+//!   exception object from rax.
 //! - FP class: scalar f32/f64 and 128-bit vectors (v4i32/v2i64/v4f32/v2f64) in xmm registers,
 //!   two scratch registers (`fs0`/`fs1`). With vectors, FP slots are 16 bytes at 16-aligned rbp
 //!   offsets (aligned movaps spills and m128 operands). Float values crossing a call are
@@ -44,6 +49,8 @@ const ir = @import("../core/ir.zig");
 const ra = @import("../core/regalloc.zig");
 const rc = @import("../core/reg_classes.zig");
 const abi = @import("../core/abi.zig");
+const unwind = @import("../core/unwind.zig");
+const Stream = @import("compiler_buffer.zig").Buffer;
 const cpu = @import("cpu.zig");
 const CodeBuffer = @import("../core/code_buffer.zig").CodeBuffer;
 const Gp = x.Gp;
@@ -153,6 +160,8 @@ pub const Options = struct {
     /// v4i32 `mul` with SSE4.1 `pmulld`. null: when the build gate allows SSE4.1 and the host
     /// CPU has it (`cpu.host()`); false forces the SSE2 sequence.
     sse41: ?bool = null,
+    /// Reports the frame and the call sites (object files; with `shorten_branches`).
+    unwind: ?*unwind.Info = null,
 };
 
 pub const Stats = struct {
@@ -367,7 +376,7 @@ fn analyze(A: std.mem.Allocator, gpa: std.mem.Allocator, clobbers: *std.ArrayLis
             const ap: ArithPlan = if (o.* == .arith) planArith(o.arith, &k) else .{};
             const cd = if (o.* == .arith) ap.value else constDef(o, &k);
             switch (o.*) {
-                .@"const", .fconst, .br, .bra, .cbra, .slot, .addr => {},
+                .@"const", .fconst, .br, .bra, .cbra, .slot, .addr, .landingpad => {},
                 .copy => |c| if (types[c.dst] == .i64) {
                     if (cd == null) {
                         needs[c.src] = true;
@@ -592,7 +601,8 @@ fn lowerInto(backing: std.mem.Allocator, f0: *const ir.Func, b: anytype, opts: O
         var places: [ir.max_args]abi.Place = undefined;
         break :blk paramPlaces(f, places[0..f.params]) != 0;
     };
-    const use_rbp = res.num_slots + fres.num_slots != 0 or f.slots.items.len != 0 or stack_params;
+    const use_rbp = res.num_slots + fres.num_slots != 0 or f.slots.items.len != 0 or stack_params or
+        (opts.unwind != null and (nsaved != 0 or has_calls));
     // GP slot k at [rbp - 8*(nsaved+1+k)]; FP slot k at [rbp - fbase - fsz*(k+1)] (16-aligned
     // for vectors: rbp is 16-aligned after `push rbp`).
     const fbase = std.mem.alignForward(u32, 8 * (nsaved + res.num_slots), fsz);
@@ -629,15 +639,25 @@ fn lowerInto(backing: std.mem.Allocator, f0: *const ir.Func, b: anytype, opts: O
         .func = f,
         .slot_offs = slot_offs,
         .send = send,
+        .uw = if (comptime tracksUnwind(@TypeOf(b))) opts.unwind else null,
+        .gpa = backing,
     };
+    if (opts.unwind != null and !comptime tracksUnwind(@TypeOf(b))) return error.UnsupportedUnwind;
 
     // ---- prolog ----
     try b.comment(f.name);
+    if (s.uw) |u| u.frame = .{ .has_frame = use_rbp };
     if (use_rbp) {
         try b.emit(.push, .{.rbp});
+        if (s.uw) |u| u.frame.record_end = s.here();
         try b.emit(.movRR, .{ .rbp, .rsp });
+        if (s.uw) |u| u.frame.fp_end = s.here();
     }
-    for (saved.items) |r| try b.emit(.push, .{r});
+    for (saved.items, 0..) |r, i| {
+        try b.emit(.push, .{r});
+        // Pushed below rbp: CFA - 16 - 8 (i + 1).
+        if (s.uw) |u| u.frame.save(.{ .reg = unwind.dwarf.x64(@backingInt(r)), .cfa_off = @intCast(2 * slot_bytes + slot_bytes * (i + 1)), .at = s.here() });
+    }
     if (adj != 0) try b.emit(.subRI, .{ .rsp, @intCast(adj) });
     if (f.param_types.len != 0) try s.typedParams() else try s.params(f.params);
     // Values read before any def on some path are 0 (IR semantics, as in `ir.interpret`).
@@ -780,6 +800,34 @@ fn Lowering(comptime B: type) type {
         /// Offsets of the frame slots in their area; the area ends `send` bytes below rbp.
         slot_offs: []const u32,
         send: u32,
+        /// `Options.unwind`: call sites hold label ids (`Stream`) until `compile` resolves them.
+        uw: ?*unwind.Info,
+        gpa: std.mem.Allocator,
+
+        /// Code offset in the function, final before the first branch (the prolog).
+        fn here(s: *const Self) u32 {
+            if (comptime !tracksUnwind(B)) unreachable;
+            return @intCast(s.b.cb.offset() - s.b.start);
+        }
+        /// A label bound here (live code only), for a call site.
+        fn mark(s: *Self) !?u32 {
+            if (comptime !tracksUnwind(B)) return null;
+            if (s.uw == null or s.b.dead) return null;
+            const l = try s.b.newLabel();
+            try s.b.bind(l);
+            return l.id;
+        }
+        fn callSite(s: *Self, c: anytype, start: ?u32) !void {
+            const st = start orelse return;
+            const end = (try s.mark()).?;
+            const pad = c.unwind;
+            try s.uw.?.calls.append(s.gpa, .{
+                .start = st,
+                .end = end,
+                .pad = if (pad == ir.no_block) unwind.no_pad else s.labels[pad].id,
+                .catch_all = pad != ir.no_block and s.func.blocks.items[pad].ops.items[0].landingpad.catch_all,
+            });
+        }
 
         /// Register segment of spilled `v` at the current position. Positions only grow while
         /// lowering, so a per-vreg cursor makes this amortized O(1) (`ra.Result.regAt` scans
@@ -1219,6 +1267,13 @@ fn Lowering(comptime B: type) type {
                     if (c.addend != 0) try b.emit(.addRI, .{ w, c.addend });
                     try s.put(c.dst, w);
                 },
+                .landingpad => |c| {
+                    // rsp as in the body (the call may have pushed arguments), then the
+                    // exception object from rax; nothing else is live (`checkPads`).
+                    if (!s.use_rbp) return error.UnsupportedUnwind;
+                    try b.emit(.lea, .{ .rsp, x.ptr(.rbp, -@as(i32, @intCast(s.send))) });
+                    try s.put(c.dst, .rax);
+                },
                 .bra, .cbra => unreachable, // removed by lowerBlockParams
                 .br => |tg| if (tg != s.next) try b.emit(.jmp, .{s.labels[tg]}),
                 .cbr => |c| try s.cbr(c),
@@ -1474,7 +1529,9 @@ fn Lowering(comptime B: type) type {
             } };
             try s.parMove(moves[0..nreg]);
             if (cc.shadow != 0) try b.emit(.subRI, .{ .rsp, @intCast(cc.shadow) });
+            const site = try s.mark();
             if (c.sym != ir.no_sym) try b.emit(.callSym, .{c.sym}) else try b.emit(.callAbs, .{c.addr});
+            try s.callSite(c, site);
             const pop: u32 = cc.shadow + pad + 8 * @as(u32, @intCast(nstack));
             if (pop != 0) try b.emit(.addRI, .{ .rsp, @intCast(pop) });
             var result: Gp = .rax;
@@ -1550,9 +1607,11 @@ fn Lowering(comptime B: type) type {
             };
             // Variadic callees read the vector register count from al.
             try b.emit(.movRI, .{ .rax, nf });
+            const site = try s.mark();
             if (c.indirect) {
                 try b.emit(.callR, .{s1});
             } else if (c.sym != ir.no_sym) try b.emit(.callSym, .{c.sym}) else try b.emit(.callAbs, .{c.addr});
+            try s.callSite(c, site);
             if (stack != 0) try b.emit(.addRI, .{ .rsp, @intCast(stack) });
             const two = c.dst2 != ir.no_vreg;
             const rp = abi.results(c.ret_ty, if (two) c.ret2_ty else null);
@@ -1812,17 +1871,35 @@ fn Lowering(comptime B: type) type {
     };
 }
 
+const slot_bytes = 8;
+
+fn tracksUnwind(comptime B: type) bool {
+    return B == *Stream;
+}
+
 /// IR -> bytes in `cb` (finalized). Runs dead-code, jump-to-next and branch-shortening passes.
 pub fn compile(gpa: std.mem.Allocator, f: *const ir.Func, cb: *CodeBuffer, opts: Options) !Stats {
     if (opts.shorten_branches) {
-        var stream = @import("compiler_buffer.zig").Buffer.init(gpa, cb);
+        var stream = Stream.init(gpa, cb);
         defer stream.deinit();
         var st = try lowerInto(gpa, f, &stream, opts);
         try stream.finish();
+        // Call sites and pads: label ids to code offsets.
+        if (opts.unwind) |u| for (u.calls.items) |*c| {
+            const at = struct {
+                fn f_(sb: *const Stream, id: u32) u32 {
+                    return sb.cb.labelOffset(sb.labels.items[id].code).? - @as(u32, @intCast(sb.start));
+                }
+            }.f_;
+            c.start = at(&stream, c.start);
+            c.end = at(&stream, c.end);
+            if (c.pad != unwind.no_pad) c.pad = at(&stream, c.pad);
+        };
         try cb.finalize();
         st.nodes = stream.count();
         return st;
     }
+    if (opts.unwind != null) return error.UnsupportedUnwind;
     var b = bld.Builder.init(gpa);
     defer b.deinit();
     var st = try lower(gpa, f, &b, opts);

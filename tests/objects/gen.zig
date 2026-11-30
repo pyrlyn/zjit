@@ -12,6 +12,11 @@ const object = jit.object;
 /// `struct pair pairs(a, b)`: a pair result of `divmod2` (C), its quotient doubled by `twice`
 /// called through a GOT address (indirect call), returned as a pair. `struct big big(a, b)`:
 /// an indirect result, filled by `fill` (C, nine arguments: one on the stack).
+/// Unwinding (`unwind.cpp` throws through them, with `__gxx_personality_v0`):
+/// `guarded(f, count, x)` returns `f(x)`, its cleanup pad increments `*count` and resumes;
+/// `catcher(f, count, x)` calls `guarded`, its catch-all pad returns -1; `relay` calls
+/// `guarded` without a pad (the exception passes); `keep(f, x)` holds six values in
+/// callee-saved registers across `f(x)` (no personality: unwound through).
 const funcs = [_]struct { name: []const u8, src: []const u8, binding: object.Binding }{
     .{ .name = "answer", .binding = .global, .src =
     \\func answer 1
@@ -57,6 +62,65 @@ const funcs = [_]struct { name: []const u8, src: []const u8, binding: object.Bin
     \\e:
     \\  v3 = call @fill sret v0 v1 v2 v1 v2 v1 v2 v1 v2 v1
     \\  ret v0
+    },
+    .{ .name = "guarded", .binding = .global, .src =
+    \\func guarded 3
+    \\slot 8 8
+    \\personality @__gxx_personality_v0
+    \\e:
+    \\  v3 = slot 0
+    \\  store v3 0 v1
+    \\  v4 = call *v0 v2 unwind pad
+    \\  ret v4
+    \\pad:
+    \\  v5 = landingpad
+    \\  v6 = slot 0
+    \\  v7 = load v6 0
+    \\  v8 = load v7 0
+    \\  v9 = const 1
+    \\  v10 = add v8 v9
+    \\  store v7 0 v10
+    \\  v11 = call @_Unwind_Resume v5
+    \\  ret v11
+    },
+    .{ .name = "catcher", .binding = .global, .src =
+    \\func catcher 3
+    \\personality @__gxx_personality_v0
+    \\e:
+    \\  v3 = call @guarded v0 v1 v2 unwind pad
+    \\  ret v3
+    \\pad:
+    \\  v4 = landingpad.catch
+    \\  v5 = call @__cxa_begin_catch v4
+    \\  v6 = call @__cxa_end_catch
+    \\  v7 = const -1
+    \\  ret v7
+    },
+    .{ .name = "relay", .binding = .global, .src =
+    \\func relay 3
+    \\personality @__gxx_personality_v0
+    \\e:
+    \\  v3 = call @guarded v0 v1 v2
+    \\  ret v3
+    },
+    .{ .name = "keep", .binding = .global, .src =
+    \\func keep 2
+    \\e:
+    \\  v2 = const 3
+    \\  v3 = mul v1 v2
+    \\  v4 = add v3 v1
+    \\  v5 = mul v4 v2
+    \\  v6 = sub v5 v1
+    \\  v7 = xor v6 v3
+    \\  v8 = add v7 v4
+    \\  v9 = call *v0 v1
+    \\  v10 = add v9 v3
+    \\  v11 = add v10 v4
+    \\  v12 = add v11 v5
+    \\  v13 = add v12 v6
+    \\  v14 = add v13 v7
+    \\  v15 = add v14 v8
+    \\  ret v15
     },
 };
 

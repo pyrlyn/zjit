@@ -53,6 +53,13 @@
 //!                                                  (AArch64 x8, x86-64 the first argument)
 //!   ret2 vA vB                                     returns a pair (`-> <type> <type>`)
 //!   func <name> <params> [...] [-> ...] sret       v0 is the indirect-result address
+//!   personality @<symbol>                          (after `func`) the unwinding personality
+//!   vD = call <target> vA ... unwind <label>       a call whose exceptions land in <label>
+//!   vD = landingpad[.catch]                        first op of a landing pad: the exception
+//!                                                  object (`.catch` catches everything,
+//!                                                  without it the pad is a cleanup)
+//! Landing pads are entered only by unwinding: they are no branch targets, and no vreg is
+//! live into them (values that cross into a pad go through frame slots; `checkPads`).
 //! Typed calls and signatures pass arguments that do not fit the argument registers on the
 //! stack (C rules: 8-byte slots; Apple AArch64 packs f32 into 4 bytes).
 //!   vD = load.<u8|s8|u16|s16|u32|s32> vA <disp>    narrow loads, zero- or sign-extended to i64
@@ -138,6 +145,8 @@ pub const max_slot_bytes = 1 << 24;
 pub const Symbol = struct { name: []const u8, direct: bool = false };
 /// "No symbol" in `call.sym`: the call goes to the absolute address `addr`.
 pub const no_sym = std.math.maxInt(u32);
+/// "No block" in `call.unwind`: exceptions propagate to the caller.
+pub const no_block = std.math.maxInt(u32);
 /// "No vreg" in `call.dst2`: a single result.
 pub const no_vreg = std.math.maxInt(VReg);
 pub const CondCode = enum { eq, ne, lt, le, gt, ge, ult, ule, ugt, uge };
@@ -172,6 +181,8 @@ pub const Op = union(enum) {
         sret: bool = false,
         ret2_ty: Type = .i64,
         dst2: VReg = no_vreg,
+        /// Landing pad block of an exception thrown by the callee (`no_block`: none).
+        unwind: u32 = no_block,
 
         /// The arguments proper: `args` without an indirect callee.
         pub fn params(c: @This()) []const VReg {
@@ -186,6 +197,10 @@ pub const Op = union(enum) {
     slot: struct { dst: VReg, index: u32 },
     /// Address of symbol `sym` (`Func.symbols`) plus `addend`.
     addr: struct { dst: VReg, sym: u32, addend: i32 = 0 },
+    /// Entry of a landing pad (the first op of a block named by `call.unwind`): `dst` is the
+    /// exception object the personality passes (x0 / rax). `catch_all` stops the unwinding
+    /// here; otherwise the pad is a cleanup that resumes it.
+    landingpad: struct { dst: VReg, catch_all: bool = false },
     br: u32,
     cbr: struct { cond: CondCode, a: VReg, b: VReg, then: u32, @"else": u32 },
     /// `br` with block arguments.
@@ -204,14 +219,14 @@ pub const Op = union(enum) {
     }
     pub fn def(o: Op) ?VReg {
         return switch (o) {
-            inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract, .slot, .addr => |x| x.dst,
+            inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract, .slot, .addr, .landingpad => |x| x.dst,
             else => null,
         };
     }
     /// Number of vregs `uses` reports (at most `max_args` except for `bra`/`cbra`).
     pub fn numUses(o: Op) usize {
         return switch (o) {
-            .@"const", .br, .fconst, .slot, .addr => 0,
+            .@"const", .br, .fconst, .slot, .addr, .landingpad => 0,
             .copy, .load, .cvt, .splat, .extract, .ret => 1,
             .arith, .typed, .fcmp, .store, .cbr, .ret2 => 2,
             .call => |x| x.args.len,
@@ -224,7 +239,7 @@ pub const Op = union(enum) {
     pub fn uses(o: Op, buf: []VReg) []const VReg {
         std.debug.assert(buf.len >= o.numUses());
         return switch (o) {
-            .@"const", .br, .fconst, .slot, .addr => buf[0..0],
+            .@"const", .br, .fconst, .slot, .addr, .landingpad => buf[0..0],
             .typed => |x| blk: {
                 buf[0] = x.a;
                 buf[1] = x.b;
@@ -416,6 +431,8 @@ pub const Func = struct {
     ret2_ty: ?Type = null,
     /// Parameter v0 is the indirect-result address (AArch64: it arrives in x8).
     sret_param: bool = false,
+    /// The personality routine of the landing pads (`Func.symbols` index, or `no_sym`).
+    personality: u32 = no_sym,
     /// Frame slots (`slot`) and symbols (`addr`, `call @sym`).
     slots: std.ArrayList(Slot) = .empty,
     symbols: std.ArrayList(Symbol) = .empty,
@@ -456,11 +473,11 @@ pub const Func = struct {
     /// True if `f` uses an op or a signature that only object code supports (header comment).
     pub fn needsObject(f: *const Func) bool {
         if (f.ret_ty != .i64 or f.slots.items.len != 0 or f.symbols.items.len != 0) return true;
-        if (f.ret2_ty != null or f.sret_param) return true;
+        if (f.ret2_ty != null or f.sret_param or f.personality != no_sym) return true;
         for (f.param_types) |pt| if (pt != .i64) return true;
         for (f.blocks.items) |b| for (b.ops.items) |o| switch (o) {
-            .slot, .addr => return true,
-            .call => |x| if (x.sym != no_sym or x.ret_ty != .i64 or x.extended()) return true,
+            .slot, .addr, .landingpad => return true,
+            .call => |x| if (x.sym != no_sym or x.ret_ty != .i64 or x.extended() or x.unwind != no_block) return true,
             .load => |x| if (x.width != .w64) return true,
             .store => |x| if (x.width != .w64) return true,
             .ret2 => return true,
@@ -498,7 +515,7 @@ pub const Func = struct {
         f.num_vregs = @max(f.num_vregs, hi);
     }
 
-    pub const VerifyError = error{ EmptyFunction, MissingTerminator, TerminatorNotLast, BadBlock, BadVReg, TooManyArgs, ArgCountMismatch, MultipleDefs, BadSlot, BadSymbol, BadWidth };
+    pub const VerifyError = error{ EmptyFunction, MissingTerminator, TerminatorNotLast, BadBlock, BadVReg, TooManyArgs, ArgCountMismatch, MultipleDefs, BadSlot, BadSymbol, BadWidth, BadPad };
     /// Structural checks: every block ends with exactly one terminator, branch targets exist,
     /// vregs are in range, calls carry at most `max_args` and edges `max_edge_args` arguments.
     pub fn verify(f: *const Func) VerifyError!void {
@@ -541,6 +558,7 @@ pub const Func = struct {
                 if (x.dst2 != no_vreg and (x.dst2 >= n or x.dst2 == x.dst)) return error.BadVReg;
                 // The callee address and the indirect-result address are operands.
                 if (x.args.len < @as(usize, @intFromBool(x.indirect)) + @intFromBool(x.sret)) return error.ArgCountMismatch;
+                if (x.unwind != no_block and x.unwind >= fb.len) return error.BadBlock;
             },
             .br => {
                 if (x >= fb.len) return error.BadBlock;
@@ -591,14 +609,105 @@ pub const Func = struct {
         if (total > max_slot_bytes) return error.BadSlot;
         const ns = f.slots.items.len;
         const nsym = f.symbols.items.len;
-        for (f.blocks.items) |b| for (b.ops.items) |o| switch (o) {
+        if (f.personality != no_sym and f.personality >= nsym) return error.BadSymbol;
+        const fb = f.blocks.items;
+        for (fb, 0..) |b, bi| for (b.ops.items, 0..) |o, oi| switch (o) {
             .slot => |x| if (x.index >= ns) return error.BadSlot,
             .addr => |x| if (x.sym >= nsym) return error.BadSymbol,
-            .call => |x| if (x.sym != no_sym and x.sym >= nsym) return error.BadSymbol,
+            .call => |x| {
+                if (x.sym != no_sym and x.sym >= nsym) return error.BadSymbol;
+                // A pad needs a personality to be entered, and starts with `landingpad`.
+                if (x.unwind != no_block and (f.personality == no_sym or !isPad(fb[x.unwind]))) return error.BadPad;
+            },
             .load => |x| if (x.width != .w64 and x.ty != .i64) return error.BadWidth,
             .store => |x| if (x.width != .w64 and x.ty != .i64) return error.BadWidth,
+            // Only at the start of a parameterless block other than the entry.
+            .landingpad => if (oi != 0 or bi == 0 or b.params.len != 0) return error.BadPad,
+            // Pads are entered by the unwinder only.
+            .br => |tg| if (isPad(fb[tg])) return error.BadPad,
+            inline .cbr, .cbra => |x| if (isPad(fb[x.then]) or isPad(fb[x.@"else"])) return error.BadPad,
+            .bra => |x| if (isPad(fb[x.target])) return error.BadPad,
             else => {},
         };
+    }
+
+    fn isPad(b: Block) bool {
+        return b.ops.items.len != 0 and b.ops.items[0] == .landingpad;
+    }
+
+    /// True if some call has a landing pad.
+    pub fn hasPads(f: *const Func) bool {
+        for (f.blocks.items) |b| for (b.ops.items) |o| if (o == .call and o.call.unwind != no_block) return true;
+        return false;
+    }
+
+    /// Checks (after `verify`) that no vreg is live into a landing pad: the unwinder restores
+    /// only the frame, so a pad reads nothing but its exception object and memory. Liveness
+    /// follows the branch edges (pads have no others).
+    pub fn checkPads(f: *const Func, gpa: std.mem.Allocator) error{ OutOfMemory, PadLiveIn }!void {
+        const nb = f.blocks.items.len;
+        const n: usize = f.num_vregs;
+        const Set = std.DynamicBitSetUnmanaged;
+        const live = try gpa.alloc(Set, nb);
+        defer gpa.free(live);
+        var done: usize = 0;
+        defer for (live[0..done]) |*s| s.deinit(gpa);
+        while (done < nb) : (done += 1) live[done] = try Set.initEmpty(gpa, n);
+        var cur = try Set.initEmpty(gpa, n);
+        defer cur.deinit(gpa);
+        var buf: [max_args]VReg = undefined;
+        var changed = true;
+        while (changed) {
+            changed = false;
+            var bi = nb;
+            while (bi > 0) {
+                bi -= 1;
+                const b = f.blocks.items[bi];
+                cur.unsetAll();
+                const ops = b.ops.items;
+                // Live out: live into each successor (stored without its parameters), plus
+                // the edge arguments.
+                switch (ops[ops.len - 1]) {
+                    .br => |tg| unionLive(&cur, live, tg, &.{}),
+                    .bra => |x| unionLive(&cur, live, x.target, x.args),
+                    .cbr => |x| {
+                        unionLive(&cur, live, x.then, &.{});
+                        unionLive(&cur, live, x.@"else", &.{});
+                    },
+                    .cbra => |x| {
+                        unionLive(&cur, live, x.then, x.then_args);
+                        unionLive(&cur, live, x.@"else", x.else_args);
+                    },
+                    else => {},
+                }
+                var oi = ops.len;
+                while (oi > 0) {
+                    oi -= 1;
+                    const o = ops[oi];
+                    if (o.def()) |d| cur.unset(d);
+                    if (o == .call and o.call.dst2 != no_vreg) cur.unset(o.call.dst2);
+                    switch (o) {
+                        .bra, .cbra => {},
+                        else => for (o.uses(&buf)) |u| cur.set(u),
+                    }
+                    if (o == .cbra) {
+                        cur.set(o.cbra.a);
+                        cur.set(o.cbra.b);
+                    }
+                }
+                for (b.params) |p| cur.unset(p);
+                if (!cur.eql(live[bi])) {
+                    live[bi].unsetAll();
+                    live[bi].setUnion(cur);
+                    changed = true;
+                }
+            }
+        }
+        for (f.blocks.items, live) |b, l| if (isPad(b) and l.count() != 0) return error.PadLiveIn;
+    }
+    fn unionLive(cur: *std.DynamicBitSetUnmanaged, live: []const std.DynamicBitSetUnmanaged, tg: u32, args: []const VReg) void {
+        cur.setUnion(live[tg]);
+        for (args) |a| cur.set(a);
     }
 
     /// `verify` plus SSA form: every vreg is defined once (function parameters, block
@@ -839,7 +948,7 @@ pub const Func = struct {
                         if (x.sret) try C.is(ty, required, x.params()[0], .i64);
                     }
                 },
-                inline .slot, .addr => |x| {
+                inline .slot, .addr, .landingpad => |x| {
                     if (V and x.dst >= n) return error.BadVReg;
                     if (T) _ = try set(ty, x.dst, .i64);
                 },
@@ -951,6 +1060,7 @@ pub const Func = struct {
         g.ret_ty = f.ret_ty;
         g.ret2_ty = f.ret2_ty;
         g.sret_param = f.sret_param;
+        g.personality = f.personality;
         try g.slots.appendSlice(g.alloc(), f.slots.items);
         for (f.symbols.items) |s| try g.symbols.append(g.alloc(), .{ .name = try g.alloc().dupe(u8, s.name), .direct = s.direct });
         for (f.blocks.items) |b| _ = try g.addBlock(b.name);
@@ -1011,6 +1121,7 @@ pub const Func = struct {
         if (f.sret_param) try out.appendSlice(gpa, " sret");
         try out.append(gpa, '\n');
         for (f.slots.items) |s| try out.print(gpa, "slot {d} {d}\n", .{ s.size, s.@"align" });
+        if (f.personality != no_sym) try out.print(gpa, "personality @{s}\n", .{f.symName(f.personality).name});
         for (f.blocks.items) |b| {
             try out.appendSlice(gpa, b.name);
             if (b.params.len != 0) {
@@ -1061,7 +1172,9 @@ pub const Func = struct {
                         else if (x.sym == no_sym) try out.print(gpa, "0x{x}", .{x.addr}) else try out.print(gpa, "@{s}", .{f.symName(x.sym).name});
                         if (x.sret) try out.appendSlice(gpa, " sret");
                         for (x.params()) |a| try out.print(gpa, " v{d}", .{a});
+                        if (x.unwind != no_block) try out.print(gpa, " unwind {s}", .{f.blockName(x.unwind)});
                     },
+                    .landingpad => |x| try out.print(gpa, "v{d} = landingpad{s}", .{ x.dst, if (x.catch_all) ".catch" else "" }),
                     .br => |tg| try out.print(gpa, "br {s}", .{f.blockName(tg)}),
                     .cbr => |x| try out.print(gpa, "cbr {s} v{d} v{d} {s} {s}", .{ @tagName(x.cond), x.a, x.b, f.blockName(x.then), f.blockName(x.@"else") }),
                     .ret => |v| try out.print(gpa, "ret v{d}", .{v}),
@@ -1123,9 +1236,9 @@ fn tySuffix(t_: Type) []const u8 {
     };
 }
 
-/// `call[.<type>[.<type>]] <@sym|addr|*vC> [sret] vA ...` (header comment); `dst2` is the
-/// second result vreg of `vD, vE = ...` or `no_vreg`.
-fn parseCall(f: *Func, dst: VReg, dst2: VReg, sfx: []const u8, it: anytype) ParseError!Op {
+/// `call[.<type>[.<type>]] <@sym|addr|*vC> [sret] vA ... [unwind <label>]` (header comment);
+/// `dst2` is the second result vreg of `vD, vE = ...` or `no_vreg`.
+fn parseCall(f: *Func, names: *const std.StringHashMapUnmanaged(u32), dst: VReg, dst2: VReg, sfx: []const u8, it: anytype) ParseError!Op {
     var c: @FieldType(Op, "call") = .{ .dst = dst, .addr = 0, .args = &.{}, .dst2 = dst2 };
     const r1, const r2 = splitMn(sfx);
     if (r1.len != 0) c.ret_ty = try parseType(r1);
@@ -1144,7 +1257,13 @@ fn parseCall(f: *Func, dst: VReg, dst2: VReg, sfx: []const u8, it: anytype) Pars
         c.sret = true;
         _ = it.next();
     };
-    while (it.next()) |a| try args.append(f.alloc(), try parseVReg(a));
+    while (it.next()) |a| {
+        if (std.mem.eql(u8, a, "unwind")) {
+            c.unwind = names.get(it.next() orelse return error.Syntax) orelse return error.UnknownLabel;
+            break;
+        }
+        try args.append(f.alloc(), try parseVReg(a));
+    }
     c.args = args.items;
     return .{ .call = c };
 }
@@ -1249,6 +1368,11 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             f.param_types = pts.items;
             continue;
         }
+        if (std.mem.eql(u8, first, "personality") and cur == null) {
+            f.personality = try f.symbol(try parseSym(it.next()), false);
+            if (it.next() != null) return error.Syntax;
+            continue;
+        }
         if (std.mem.eql(u8, first, "slot") and cur == null) {
             const size = try parseInt(u32, it.next());
             _ = try f.addSlot(.{ .size = size, .@"align" = try parseInt(u32, it.next()) });
@@ -1300,8 +1424,12 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             }
             const full = it.next() orelse return error.Syntax;
             const mn, const sfx = splitMn(full);
-            if (std.mem.eql(u8, mn, "call")) break :blk2 try parseCall(&f, dst, dst2, sfx, &it);
+            if (std.mem.eql(u8, mn, "call")) break :blk2 try parseCall(&f, &names, dst, dst2, sfx, &it);
             if (dst2 != no_vreg) return error.Syntax;
+            if (std.mem.eql(u8, mn, "landingpad")) {
+                if (sfx.len != 0 and !std.mem.eql(u8, sfx, "catch")) return error.Syntax;
+                break :blk2 .{ .landingpad = .{ .dst = dst, .catch_all = sfx.len != 0 } };
+            }
             if (sfx.len != 0) {
                 if (std.mem.eql(u8, mn, "load")) {
                     const base = try parseVReg(it.next());
@@ -1418,10 +1546,10 @@ pub fn interpretWithAllocator(gpa: std.mem.Allocator, f: *const Func, args: []co
                     @memcpy(p[0..sz], std.mem.asBytes(&regs[x.src])[0..sz]);
                 },
                 .slot => |x| regs[x.dst] = @intFromPtr(frame.ptr + offs[x.index]),
-                // Symbols are resolved by a linker: object code only.
-                .addr => return error.Unsupported,
+                // Symbols are resolved by a linker, pads entered by an unwinder: object code only.
+                .addr, .landingpad => return error.Unsupported,
                 .call => |x| {
-                    if (x.sym != no_sym or x.ret_ty != .i64 or x.extended()) return error.Unsupported;
+                    if (x.sym != no_sym or x.ret_ty != .i64 or x.extended() or x.unwind != no_block) return error.Unsupported;
                     // Up to `max_args` (what `verify` accepts); unused trailing args are 0.
                     const F = fn (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) callconv(.c) i64;
                     var a: std.meta.ArgsTuple(F) = undefined;
@@ -1869,6 +1997,7 @@ test "ir: op shapes match the ops, table-driven verify equals the op walk" {
         .{ .call = .{ .dst = 1, .addr = 0x1000, .args = &args } },
         .{ .slot = .{ .dst = 1, .index = 0 } },
         .{ .addr = .{ .dst = 1, .sym = 0, .addend = 4 } },
+        .{ .landingpad = .{ .dst = 1, .catch_all = true } },
         .{ .br = 0 },
         .{ .cbr = .{ .cond = .eq, .a = 1, .b = 2, .then = 0, .@"else" = 0 } },
         .{ .bra = .{ .target = 0, .args = &args } },
@@ -2148,4 +2277,86 @@ test "ir: block parameters beyond max_args (SSA joins with many live values)" {
     var reparsed = try parse(t.allocator, text.items);
     defer reparsed.deinit();
     try t.expectEqual(@as(i64, 4), try interpret(&reparsed, &.{5}, 100_000));
+}
+
+test "ir: landing pads - text, verify, live-in check" {
+    const src =
+        \\func f 1
+        \\slot 8 8
+        \\personality @pers
+        \\e:
+        \\  v1 = call @g v0 unwind pad
+        \\  ret v1
+        \\pad:
+        \\  v2 = landingpad.catch
+        \\  v3 = call @resume v2
+        \\  br e2
+        \\e2:
+        \\  v4 = landingpad
+        \\  ret v4
+        \\
+    ;
+    var f = try parse(t.allocator, src);
+    defer f.deinit();
+    // `e2` starts with a landingpad but is a branch target.
+    try t.expectError(error.BadPad, f.verify());
+    var g = try parse(t.allocator,
+        \\func f 1
+        \\personality @pers
+        \\e:
+        \\  v1 = call @g v0 unwind pad
+        \\  ret v1
+        \\pad:
+        \\  v2 = landingpad
+        \\  v3 = call @resume v2
+        \\  ret v3
+        \\
+    );
+    defer g.deinit();
+    try g.verify();
+    try t.expect(g.needsObject() and g.hasPads());
+    try g.checkPads(t.allocator);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(t.allocator);
+    try g.print(t.allocator, &out);
+    try t.expectEqualStrings(
+        \\func f 1
+        \\personality @pers
+        \\e:
+        \\  v1 = call @g v0 unwind pad
+        \\  ret v1
+        \\pad:
+        \\  v2 = landingpad
+        \\  v3 = call @resume v2
+        \\  ret v3
+        \\
+    , out.items);
+    try t.expectError(error.Unsupported, interpret(&g, &.{1}, 100));
+    // v0 read in the pad: live into it.
+    var h = try parse(t.allocator,
+        \\func f 1
+        \\personality @pers
+        \\e:
+        \\  v1 = call @g v0 unwind pad
+        \\  ret v1
+        \\pad:
+        \\  v2 = landingpad
+        \\  ret v0
+        \\
+    );
+    defer h.deinit();
+    try h.verify();
+    try t.expectError(error.PadLiveIn, h.checkPads(t.allocator));
+    // A pad without a personality, a landingpad not first, in the entry block.
+    for ([_][]const u8{
+        "func f 1\ne:\n  v1 = call @g v0 unwind p\n  ret v1\np:\n  v2 = landingpad\n  ret v2\n",
+        "func f 1\npersonality @p\ne:\n  v1 = call @g v0 unwind p\n  ret v1\np:\n  v3 = const 1\n  v2 = landingpad\n  ret v2\n",
+        "func f 1\npersonality @p\ne:\n  v2 = landingpad\n  ret v2\n",
+    }) |s| {
+        var k = try parse(t.allocator, s);
+        defer k.deinit();
+        try t.expectError(error.BadPad, k.verify());
+    }
+    try t.expectError(error.UnknownLabel, parse(t.allocator, "func f 1\ne:\n  v1 = call @g v0 unwind nowhere\n  ret v1\n"));
+    try t.expectError(error.Syntax, parse(t.allocator, "func f 1\ne:\n  v1 = landingpad.cleanup\n  ret v1\n"));
 }

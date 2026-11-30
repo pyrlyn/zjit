@@ -28,6 +28,7 @@ const bytes = try m.write(gpa); // the .o file
 | Address via GOT | `R_X86_64_GOTPCREL`, `R_AARCH64_ADR_GOT_PAGE` + `LD64_GOT_LO12_NC` | `X86_64_RELOC_GOT_LOAD`, `ARM64_RELOC_GOT_LOAD_PAGE21` + `PAGEOFF12` |
 | Direct address | `R_X86_64_PC32`, `ADR_PREL_PG_HI21` + `ADD_ABS_LO12_NC` | `X86_64_RELOC_SIGNED`, `ARM64_RELOC_PAGE21` + `PAGEOFF12` |
 | Data addresses | `R_X86_64_64`, `R_AARCH64_ABS64` (explicit addends) | `*_RELOC_UNSIGNED` (implicit addends) |
+| Unwind tables | `.eh_frame` (CIE + FDE per function, `R_X86_64_PC32` / `R_AARCH64_PREL32`), `.gcc_except_table` | `__LD,__compact_unwind` (one entry per function), `__TEXT,__gcc_except_tab` |
 
 - Symbols: `Module.symbol(name)` creates or finds a symbol; it stays undefined (imported) until
   `addFunc` / `addCode` / `addData` / `addBss` defines it, `local`, `global` or `weak`
@@ -39,6 +40,20 @@ const bytes = try m.write(gpa); // the .o file
   symbols (`ir.Func.symbols`) to module symbols by name. Calls to absolute addresses are
   refused (`error.AbsoluteCall`). `addCode` takes already compiled bytes and their
   `code_buffer.Reloc`s.
+- Unwind tables (`src/core/unwind.zig`): every `addFunc` function gets one, so C++ and Rust
+  exceptions pass through compiled code. ELF: DWARF call frame instructions for the body (the
+  prolog is described instruction by instruction; epilogs are not, which is enough for
+  synchronous unwinding from calls), one CIE per personality (`zR` without, `zPLR` with: the
+  personality pointer goes through a weak hidden `DW.ref.<personality>` word, all pointers
+  are `DW_EH_PE_pcrel | sdata4`). Mach-O: compact unwind encodings (arm64 `FRAME` with the
+  canonical x19/x20 ... x27/x28 pairs below the frame record, `FRAMELESS` for leaves; x86-64
+  `RBP_FRAME`, `STACK_IMMD` for leaves) with the personality and LSDA pointers; the linker
+  builds `__unwind_info`. A function with a personality also gets an LSDA: one call-site
+  record per call (landing pad or none; `uleb128` offsets from the function start), the
+  catch-all action and a null type entry for `landingpad.catch` pads. To keep the encodings
+  exact the compilers lay frames out for them in object mode: the AArch64 Compiler saves
+  whole register pairs for Mach-O, the x86-64 Compiler gives every function that calls or
+  saves registers an rbp frame.
 - Code with relocations cannot be loaded by `JitRuntime` / `JitPool` (`error.UnresolvedRelocations`).
 
 ## Object-code IR (`src/core/ir.zig`)
@@ -55,6 +70,9 @@ const bytes = try m.write(gpa); // the .o file
 | `v3 = call @f sret v6 v1` | `v6` is the indirect-result address: x8 on AArch64, the first GP argument on x86-64 |
 | `func f 2 i64 i64 -> i64 f64` + `ret2 v4 v5` | function returning a pair |
 | `func f 3 i64 i64 f64 sret` | `v0` is the indirect-result address (it arrives in x8 on AArch64; on x86-64 in rdi, and the function returns it: `ret v0`) |
+| `personality @__gxx_personality_v0` (before the first block) | the personality routine of the function's landing pads |
+| `v3 = call @f v1 unwind pad` | a call whose exceptions land in block `pad` (any call form) |
+| `v5 = landingpad` / `v5 = landingpad.catch` | first op of a landing pad: the exception object (x0 / rax); `.catch` catches everything, otherwise a cleanup (resume with `call @_Unwind_Resume v5`) |
 | `v4 = load.u8/s8/u16/s16/u32/s32 v1 0` | narrow load, zero- or sign-extended to 64 bits |
 | `store.i8/i16/i32 v1 0 v4` | narrow store of the low bits |
 
@@ -78,6 +96,12 @@ const bytes = try m.write(gpa); // the .o file
   functions unchanged, the interpreter runs slots and narrow memory but returns
   `error.Unsupported` for `addr` and symbol or typed calls, and the x86 (32-bit) and RISC-V
   Compilers reject them (`error.UnsupportedType`).
+- Landing pads are entered by the unwinder only: `verify` requires a personality, the
+  `landingpad` first in a parameterless block that is no branch target and not the entry
+  (`error.BadPad`), and `Func.checkPads` (run by `addFunc`) that no vreg is live into a pad
+  (`error.PadLiveIn`): the unwinder restores the frame and the callee-saved registers, nothing
+  else, so values a pad needs go through frame slots. The x86-64 pad first resets rsp from
+  rbp (a call may have pushed arguments).
 - Functions with a typed signature may also pass floats to calls at an absolute address
   (JIT code calling host functions).
 
@@ -90,13 +114,17 @@ const bytes = try m.write(gpa); // the .o file
   arguments (both classes, `f32` packing on Apple) against C-ABI Zig functions on the host JIT,
   with all registers and with two GP and two FP registers (everything spilled).
 - `src/core/object.zig`: ELF and Mach-O layout checks (headers, section bounds, symbol order,
-  implicit addends), refused definitions and relocations.
+  implicit addends), refused definitions and relocations, `.eh_frame` / LSDA / compact unwind
+  contents. `src/core/unwind.zig`: CFI, compact encodings and LSDA bytes.
 - `zig build test-objects` (part of `zig build test` on native, non-Windows builds):
   `tests/objects/gen.zig` writes an object per target (ELF x86-64, ELF AArch64, and on macOS
   hosts Mach-O arm64 and x86-64), Zig's linker links each with `tests/objects/main.c` (an
   imported `puts`, GOT and direct addresses, a direct call, float arguments and results, a
   frame slot, `.rodata`, `.data`, `.data.rel.ro` and `.bss`, a pair result and return, an
-  indirect call, an indirect result and a stack argument), and the host's executable runs
+  indirect call, an indirect result and a stack argument) and `tests/objects/unwind.cpp`
+  (C++ exceptions thrown through compiled functions: a cleanup pad that resumes, a catch-all
+  pad, a call without a pad in a function with a personality, callee-saved registers of an
+  optimized C++ caller restored through a compiled frame), and the host's executable runs
   and checks its output. The objects are installed to `zig-out/objects/` for inspection:
 
 ```sh
@@ -107,8 +135,10 @@ clang -arch x86_64 -o t tests/objects/main.c zig-out/objects/macho-x86_64.o && .
 
 ## Limitations
 
-- No debug information (DWARF), no unwind tables (`.eh_frame` / compact unwind): debuggers
-  show no source lines, and C++/Rust unwinding cannot pass through these functions.
+- No debug information (DWARF): debuggers show no source lines.
+- Unwind tables describe function bodies, not epilogs (no asynchronous unwinding, e.g. from
+  a signal handler in an epilog); Mach-O functions always use compact unwind (no
+  `__eh_frame` fallback).
 - No COFF (Windows) objects; the x86-64 Compiler follows the host's calling-convention family,
   so `addFunc` for x86-64 is refused on Windows hosts.
 - No aggregates passed by value (pass pointers to slots, or use pairs and `sret`), no 128-bit

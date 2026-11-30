@@ -15,6 +15,7 @@ struct pair divmod2(long a, long b) {
     return p;
 }
 long twice(long x) { return 2 * x; }
+int unwind_tests(void); /* unwind.cpp */
 struct big fill(long a, long b, long c, long d, long e, long f, long g, long h, long i) {
     struct big r = { a + b, c + d + e, f + g, h * i };
     return r;
@@ -32,6 +33,8 @@ int main(void) {
     if (p.q != 18 || p.r != 2) return 6;
     struct big g = big(3, 4); /* fill(3, 4, 3, 4, 3, 4, 3, 4, 3) */
     if (g.a != 7 || g.b != 10 || g.c != 7 || g.d != 12) return 7;
+    int u = unwind_tests();
+    if (u != 0) return u;
     printf("ok %ld %ld\n", r, counter);
     return 0;
 }
