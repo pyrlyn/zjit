@@ -148,8 +148,9 @@ pub const Symbol = struct { name: []const u8, direct: bool = false };
 /// "No symbol" in `call.sym`: the call goes to the absolute address `addr`.
 pub const no_sym = std.math.maxInt(u32);
 /// Source position of op `op` of block `block` (and the ops after it until the next `Loc`):
-/// line `line` of file `file` (`Func.files`). `Func.locs` is ordered by (block, op).
-pub const Loc = struct { block: u32, op: u32, file: u32, line: u32 };
+/// line `line` of file `file` (`Func.files`), at column `column` (0: no column). `Func.locs` is
+/// ordered by (block, op).
+pub const Loc = struct { block: u32, op: u32, file: u32, line: u32, column: u32 = 0 };
 
 /// "No block" in `call.unwind`: exceptions propagate to the caller.
 pub const no_block = std.math.maxInt(u32);
@@ -485,10 +486,10 @@ pub const Func = struct {
         try f.files.append(f.alloc(), try f.alloc().dupe(u8, name));
         return @intCast(f.files.items.len - 1);
     }
-    /// The next op emitted into `block` is at line `line` of file `name`.
-    pub fn addLoc(f: *Func, block: u32, name: []const u8, line: u32) !void {
+    /// The next op emitted into `block` is at line `line` of file `name`, column `column` (0: none).
+    pub fn addLoc(f: *Func, block: u32, name: []const u8, line: u32, column: u32) !void {
         const fi = try f.file(name);
-        try f.locs.append(f.alloc(), .{ .block = block, .op = @intCast(f.blocks.items[block].ops.items.len), .file = fi, .line = line });
+        try f.locs.append(f.alloc(), .{ .block = block, .op = @intCast(f.blocks.items[block].ops.items.len), .file = fi, .line = line, .column = column });
     }
     /// True if `f` uses an op or a signature that only object code supports (header comment).
     pub fn needsObject(f: *const Func) bool {
@@ -1176,7 +1177,9 @@ pub const Func = struct {
             try out.appendSlice(gpa, ":\n");
             for (b.ops.items, 0..) |o, oi| {
                 for (f.locs.items) |l| if (l.block == bi and l.op == oi) {
-                    try out.print(gpa, "  loc \"{s}\" {d}\n", .{ f.files.items[l.file], l.line });
+                    try out.print(gpa, "  loc \"{s}\" {d}", .{ f.files.items[l.file], l.line });
+                    if (l.column != 0) try out.print(gpa, " {d}", .{l.column});
+                    try out.append(gpa, '\n');
                 };
                 try out.appendSlice(gpa, "  ");
                 switch (o) {
@@ -1431,8 +1434,9 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             const q = it.next() orelse return error.Syntax;
             if (q.len < 2 or q[0] != '"' or q[q.len - 1] != '"') return error.Syntax;
             const ln = try parseInt(u32, it.next());
+            const col = if (it.next()) |c| try parseInt(u32, c) else 0;
             if (it.next() != null) return error.Syntax;
-            try f.addLoc(blk, q[1 .. q.len - 1], ln);
+            try f.addLoc(blk, q[1 .. q.len - 1], ln, col);
             continue;
         }
         const label = struct {
@@ -2424,7 +2428,7 @@ test "ir: source positions - text, verify, block parameter lowering" {
         \\  v1 = const 0
         \\  br loop v0 v1
         \\loop(v2 v3):
-        \\  loc "b.rs" 7
+        \\  loc "b.rs" 7 12
         \\  v4 = add v3 v2
         \\  v5 = const 1
         \\  loc "a.rs" 9
@@ -2440,6 +2444,8 @@ test "ir: source positions - text, verify, block parameter lowering" {
     try t.expect(f.needsObject());
     try t.expectEqual(@as(usize, 2), f.files.items.len);
     try t.expectEqual(@as(usize, 3), f.locs.items.len);
+    try t.expectEqual(@as(u32, 12), f.locs.items[1].column);
+    try t.expectEqual(@as(u32, 0), f.locs.items[2].column);
     try t.expectEqual(@as(i64, 10), try interpret(&f, &.{4}, 1 << 10));
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(t.allocator);
@@ -2469,4 +2475,5 @@ test "ir: source positions - text, verify, block parameter lowering" {
     std.mem.swap(Loc, &h.locs.items[0], &h.locs.items[1]);
     try t.expectError(error.BadLoc, h.verify());
     try t.expectError(error.Syntax, parse(t.allocator, "func f 1\ne:\n  loc a.rs 3\n  ret v0\n"));
+    try t.expectError(error.Syntax, parse(t.allocator, "func f 1\ne:\n  loc \"a.rs\" 3 4 5\n  ret v0\n"));
 }

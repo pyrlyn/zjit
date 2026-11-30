@@ -50,8 +50,8 @@ pub const no_pad = std.math.maxInt(u32);
 pub const CallSite = struct { start: u32, end: u32, pad: u32 = no_pad, catch_all: bool = false };
 
 /// A row of the line table: the code from offset `at` comes from line `line` of file `file`
-/// (`ir.Func.files`), from an `ir.Loc`.
-pub const Line = struct { at: u32, file: u32, line: u32 };
+/// (`ir.Func.files`), column `column` (0: none), from an `ir.Loc`.
+pub const Line = struct { at: u32, file: u32, line: u32, column: u32 = 0 };
 
 /// What a compiler reports for `Options.unwind`: the frame, the calls and the source lines.
 pub const Info = struct {

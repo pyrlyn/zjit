@@ -497,11 +497,13 @@ pub const dwarf = struct {
     const lns_advance_pc = 0x02;
     const lns_advance_line = 0x03;
     const lns_set_file = 0x04;
+    const lns_set_column = 0x05;
     const lne_end_sequence = 0x01;
     const lne_set_address = 0x02;
     /// The first file and line of a sequence.
     const first_file = 1;
     const first_line = 1;
+    const first_column = 0;
 
     /// Fills the DWARF sections of `d` (a copy of a module, `Module.write`).
     fn emit(d: *Module, gpa: std.mem.Allocator) Error!void {
@@ -630,7 +632,13 @@ pub const dwarf = struct {
                 var at: u32 = 0;
                 var fi: u32 = first_file;
                 var line: i64 = first_line;
+                var column: u32 = first_column;
                 for (d.line_rows.items[lf.first..][0..lf.len]) |r| {
+                    if (r.column != column) {
+                        try b.append(gpa, lns_set_column);
+                        try unwind.uleb(gpa, b, r.column);
+                        column = r.column;
+                    }
                     if (r.file + 1 != fi) {
                         fi = r.file + 1;
                         try b.append(gpa, lns_set_file);
@@ -1417,13 +1425,14 @@ test "object: compact unwind entries (Mach-O)" {
 
 /// Rows (address, file, line) of a DWARF 4 line program with standard opcodes only (what
 /// `dwarf.emit` writes), and the end addresses of its sequences.
-fn decodeLines(sec: []const u8, rows: *std.ArrayList([3]u64), ends: *std.ArrayList(u64)) !void {
+fn decodeLines(sec: []const u8, rows: *std.ArrayList([4]u64), ends: *std.ArrayList(u64)) !void {
     const unit_end = 4 + std.mem.readInt(u32, sec[0..4], .little);
     const header_end = 10 + std.mem.readInt(u32, sec[6..10], .little);
     var i: usize = header_end;
     var addr: u64 = 0;
     var file: u64 = 1;
     var line: i64 = 1;
+    var column: u64 = 0;
     const Leb = struct {
         fn u(s: []const u8, p: *usize) u64 {
             var r: u64 = 0;
@@ -1465,10 +1474,12 @@ fn decodeLines(sec: []const u8, rows: *std.ArrayList([3]u64), ends: *std.ArrayLi
                     addr = 0;
                     file = 1;
                     line = 1;
+                    column = 0;
                 } else return error.BadOpcode;
                 i += len;
             },
-            dwarf.lns_copy => try rows.append(t.allocator, .{ addr, file, @intCast(line) }),
+            dwarf.lns_copy => try rows.append(t.allocator, .{ addr, file, @intCast(line), column }),
+            dwarf.lns_set_column => column = Leb.u(sec, &i),
             dwarf.lns_advance_pc => addr += Leb.u(sec, &i),
             dwarf.lns_advance_line => line += Leb.s_(sec, &i),
             dwarf.lns_set_file => file = Leb.u(sec, &i),
@@ -1483,7 +1494,7 @@ test "object: DWARF line tables" {
         \\e:
         \\  loc "src/a.rs" 10
         \\  v2 = add v0 v1
-        \\  loc "src/a.rs" 12
+        \\  loc "src/a.rs" 12 5
         \\  v3 = call @g v2
         \\  loc "src/b.rs" 3
         \\  v4 = mul v3 v2
@@ -1510,20 +1521,20 @@ test "object: DWARF line tables" {
             try t.expect(elfSection(o, ".rela.debug_info") != null);
             try t.expect(elfSection(o, ".rela.debug_line") != null);
             try t.expect(elfSection(o, ".debug_abbrev") != null and elfSection(o, ".debug_ranges") != null);
-            var rows: std.ArrayList([3]u64) = .empty;
+            var rows: std.ArrayList([4]u64) = .empty;
             defer rows.deinit(t.allocator);
             var ends: std.ArrayList(u64) = .empty;
             defer ends.deinit(t.allocator);
             try decodeLines(o[dl[0]..][0..dl[1]], &rows, &ends);
-            // Two sequences (one per function) of three rows: a.rs:10, a.rs:12, b.rs:3.
+            // Two sequences (one per function) of three rows: a.rs:10, a.rs:12:5, b.rs:3.
             try t.expectEqual(@as(usize, 2), ends.items.len);
             try t.expectEqual(@as(usize, 6), rows.items.len);
             for (0..2) |s| {
                 const r = rows.items[3 * s ..][0..3];
-                try t.expectEqual([3]u64{ r[0][0], 1, 10 }, r[0]);
+                try t.expectEqual([4]u64{ r[0][0], 1, 10, 0 }, r[0]);
                 try t.expect(r[1][0] > r[0][0] and r[2][0] > r[1][0]);
-                try t.expectEqual(@as(u64, 12), r[1][2]);
-                try t.expectEqual([2]u64{ 2, 3 }, [2]u64{ r[2][1], r[2][2] });
+                try t.expectEqual([2]u64{ 12, 5 }, [2]u64{ r[1][2], r[1][3] });
+                try t.expectEqual([3]u64{ 2, 3, 0 }, [3]u64{ r[2][1], r[2][2], r[2][3] });
                 try t.expect(ends.items[s] > r[2][0]);
             }
             const info = elfSection(o, ".debug_info").?;

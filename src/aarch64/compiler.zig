@@ -1717,7 +1717,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
             defer oi += 1;
             while (next_loc < f.locs.items.len and f.locs.items[next_loc].block == bi and f.locs.items[next_loc].op == op_i) : (next_loc += 1) {
                 const l = f.locs.items[next_loc];
-                if (uw) |u| try u.lines.append(backing, .{ .at = @intCast(a.buf.offset() - fstart), .file = l.file, .line = l.line });
+                if (uw) |u| try u.lines.append(backing, .{ .at = @intCast(a.buf.offset() - fstart), .file = l.file, .line = l.line, .column = l.column });
             }
             switch (op.*) {
                 .@"const" => |x| {
