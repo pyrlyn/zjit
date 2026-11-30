@@ -1700,6 +1700,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
     // ---- body ----
     var epilog_used = false;
     var oi: usize = 0; // function-wide op index (`an.masks`)
+    var next_loc: usize = 0; // next source position (`f.locs`)
     // The output buffer grows to about its final size, estimated from the ops done so far.
     const tracks = comptime @hasField(@TypeOf(a), "buf");
     const code0: usize = if (tracks) a.buf.len else 0;
@@ -1714,6 +1715,10 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
         const cs = &an.cs;
         for (blk.ops.items, 0..) |*op, op_i| {
             defer oi += 1;
+            while (next_loc < f.locs.items.len and f.locs.items[next_loc].block == bi and f.locs.items[next_loc].op == op_i) : (next_loc += 1) {
+                const l = f.locs.items[next_loc];
+                if (uw) |u| try u.lines.append(backing, .{ .at = @intCast(a.buf.offset() - fstart), .file = l.file, .line = l.line, .column = l.column });
+            }
             switch (op.*) {
                 .@"const" => |x| {
                     cs.set(x.dst, x.imm);

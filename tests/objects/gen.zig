@@ -8,6 +8,7 @@ const object = jit.object;
 /// `i64 answer(i64 n)`: `puts(msg)` (an imported function, the address of a local string
 /// through the GOT), `table[1]` (a direct data address with an addend) and `half(n)` (a float
 /// function defined in the same object, called directly): returns `table[1] + (i64)(n * 0.5)`.
+/// It has source positions: the object gets DWARF line tables.
 /// `f32 scale(f32 x, i64 k)`: `x * k` through a frame slot (narrow stores and loads).
 /// `struct pair pairs(a, b)`: a pair result of `divmod2` (C), its quotient doubled by `twice`
 /// called through a GOT address (indirect call), returned as a pair. `struct big big(a, b)`:
@@ -34,8 +35,11 @@ const funcs = [_]struct { name: []const u8, src: []const u8, binding: object.Bin
     .{ .name = "half", .binding = .local, .src =
     \\func half 1 f64 -> f64
     \\e:
+    \\  loc "tests/objects/half.src" 1
     \\  v1 = fconst.f64 0.5
+    \\  loc "tests/objects/half.src" 2
     \\  v2 = mul.f64 v0 v1
+    \\  loc "tests/objects/half.src" 3
     \\  ret v2
     },
     .{ .name = "scale", .binding = .global, .src =
@@ -135,6 +139,7 @@ pub fn main(init: std.process.Init) !void {
     };
     var m = object.Module.init(gpa, target);
     defer m.deinit();
+    m.debug = .{ .name = "gen.zig", .comp_dir = "/zjit" };
     for (funcs) |fd| {
         var f = try ir.parse(gpa, fd.src);
         defer f.deinit();

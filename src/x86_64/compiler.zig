@@ -678,13 +678,18 @@ fn lowerInto(backing: std.mem.Allocator, f0: *const ir.Func, b: anytype, opts: O
     if (tracks) for (f.blocks.items) |blk| {
         total_ops += blk.ops.items.len;
     };
+    var li: usize = 0; // next source position (`f.locs`)
     for (f.blocks.items, 0..) |blk, bi| {
         if (tracks) b.progress(s.pos, total_ops);
         try b.bind(labels[bi]);
         s.k.block();
         s.next = @intCast(bi + 1);
-        for (blk.ops.items) |*o| {
+        for (blk.ops.items, 0..) |*o, op_i| {
             s.pos += 1;
+            while (li < f.locs.items.len and f.locs.items[li].block == bi and f.locs.items[li].op == op_i) : (li += 1) {
+                const l = f.locs.items[li];
+                if (try s.mark()) |id| try s.uw.?.lines.append(backing, .{ .at = id, .file = l.file, .line = l.line, .column = l.column });
+            }
             // `ra.Result.loadsAt` without its binary search: positions only grow.
             while (s.load_next < res.load_order.len) {
                 const sg = res.segs[res.load_order[s.load_next]];
@@ -1894,6 +1899,9 @@ pub fn compile(gpa: std.mem.Allocator, f: *const ir.Func, cb: *CodeBuffer, opts:
             c.start = at(&stream, c.start);
             c.end = at(&stream, c.end);
             if (c.pad != unwind.no_pad) c.pad = at(&stream, c.pad);
+        };
+        if (opts.unwind) |u| for (u.lines.items) |*l| {
+            l.at = stream.cb.labelOffset(stream.labels.items[l.at].code).? - @as(u32, @intCast(stream.start));
         };
         try cb.finalize();
         st.nodes = stream.count();
