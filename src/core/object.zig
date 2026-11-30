@@ -17,7 +17,10 @@
 //! call frame instructions), Mach-O a `__LD,__compact_unwind` entry; a function with a
 //! personality also gets an LSDA (`.gcc_except_table` / `__TEXT,__gcc_except_tab`) with its
 //! call sites and landing pads (`core/unwind.zig`). These sections are written only when
-//! they have contents. No debug information.
+//! they have contents.
+//! DWARF 4 line tables (`addFunc` of functions with `ir.Loc`s): one compile unit per object in
+//! `.debug_info` / `.debug_abbrev` (`__DWARF,__debug_*` on Mach-O) with `.debug_line` (one
+//! sequence per function) and `.debug_ranges` (the functions' address ranges).
 const std = @import("std");
 const opts = @import("pyrlyn_jit_options");
 const ir = @import("ir.zig");
@@ -62,6 +65,11 @@ pub const SectionKind = enum(u8) {
     eh_frame,
     /// Mach-O compact unwind entries (`addFunc`).
     compact_unwind,
+    /// DWARF (`write`, from the source positions of `addFunc`): not loaded.
+    debug_abbrev,
+    debug_info,
+    debug_line,
+    debug_ranges,
 };
 const num_sections: u32 = @typeInfo(SectionKind).@"enum".field_names.len;
 /// The sections every object has (the others only with contents).
@@ -94,6 +102,15 @@ pub const code_align = 16;
 /// Largest section alignment accepted (log2 must fit Mach-O's `align` field).
 pub const max_align = 1 << 12;
 
+/// DWARF compile unit attributes: `DW_AT_name`, `DW_AT_comp_dir` (relative file names are
+/// relative to it) and `DW_AT_language` (`dwarf.lang_*`).
+pub const Debug = struct {
+    name: []const u8 = "zjit",
+    comp_dir: []const u8 = "",
+    language: u16 = dwarf.lang_c99,
+};
+const LineFunc = struct { sym: u32, size: u32, first: u32, len: u32 };
+
 pub const Module = struct {
     gpa: std.mem.Allocator,
     target: Target,
@@ -109,6 +126,14 @@ pub const Module = struct {
     /// `DW.ref.<personality>` symbols (ELF: the personality pointer of a CIE).
     dwrefs: std.AutoHashMapUnmanaged(u32, u32) = .empty,
     nlsda: u32 = 0,
+    /// DWARF compile unit attributes (when some function has source positions).
+    debug: Debug = .{},
+    /// Source files of the line tables (`files_by_name`: their indices), and per function its
+    /// rows (`line_rows[first..][0..len]`, files as module indices).
+    files: std.ArrayList([]const u8) = .empty,
+    files_by_name: std.StringHashMapUnmanaged(u32) = .empty,
+    line_funcs: std.ArrayList(LineFunc) = .empty,
+    line_rows: std.ArrayList(unwind.Line) = .empty,
 
     pub fn init(gpa: std.mem.Allocator, target: Target) Module {
         return .{ .gpa = gpa, .target = target };
@@ -122,6 +147,11 @@ pub const Module = struct {
         m.names.deinit(m.gpa);
         m.cies.deinit(m.gpa);
         m.dwrefs.deinit(m.gpa);
+        for (m.files.items) |n| m.gpa.free(n);
+        m.files.deinit(m.gpa);
+        m.files_by_name.deinit(m.gpa);
+        m.line_funcs.deinit(m.gpa);
+        m.line_rows.deinit(m.gpa);
         m.* = undefined;
     }
 
@@ -337,6 +367,26 @@ pub const Module = struct {
         try m.addCode(sym, binding, cb.code(), cb.relocs.items, syms);
         const personality: ?u32 = if (f.personality != ir.no_sym) syms[f.personality] else null;
         try m.addUnwind(sym, @intCast(cb.code().len), &info, personality);
+        if (info.lines.items.len != 0) {
+            const first: u32 = @intCast(m.line_rows.items.len);
+            for (info.lines.items) |l| {
+                var row = l;
+                row.file = try m.fileIndex(f.files.items[l.file]);
+                try m.line_rows.append(m.gpa, row);
+            }
+            try m.line_funcs.append(m.gpa, .{ .sym = sym, .size = @intCast(cb.code().len), .first = first, .len = @intCast(info.lines.items.len) });
+        }
+    }
+
+    fn fileIndex(m: *Module, name: []const u8) Error!u32 {
+        if (m.files_by_name.get(name)) |i| return i;
+        const own = try m.gpa.dupe(u8, name);
+        errdefer m.gpa.free(own);
+        const i: u32 = @intCast(m.files.items.len);
+        try m.files.append(m.gpa, own);
+        errdefer _ = m.files.pop();
+        try m.files_by_name.put(m.gpa, own, i);
+        return i;
     }
 
     /// Keeps a global symbol out of the exports of the image it is linked into.
@@ -348,11 +398,32 @@ pub const Module = struct {
     pub fn write(m: *const Module, gpa: std.mem.Allocator) Error![]u8 {
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(gpa);
-        switch (m.target.format) {
-            .elf => try writeElf(m, gpa, &out),
-            .macho => try writeMachO(m, gpa, &out),
+        if (m.line_funcs.items.len == 0) {
+            try writeAs(m, gpa, &out);
+            return out.toOwnedSlice(gpa);
         }
+        // A copy with the DWARF sections (and, for ELF, symbols at their starts): `m` keeps
+        // none of it, so writing twice gives the same bytes.
+        var d = m.*;
+        d.symbols = try m.symbols.clone(gpa);
+        defer d.symbols.deinit(gpa);
+        for (dwarf.kinds) |k| {
+            d.bytes[@backingInt(k)] = .empty;
+            d.relocs[@backingInt(k)] = .empty;
+        }
+        defer for (dwarf.kinds) |k| {
+            d.bytes[@backingInt(k)].deinit(gpa);
+            d.relocs[@backingInt(k)].deinit(gpa);
+        };
+        try dwarf.emit(&d, gpa);
+        try writeAs(&d, gpa, &out);
         return out.toOwnedSlice(gpa);
+    }
+    fn writeAs(m: *const Module, gpa: std.mem.Allocator, out: *std.ArrayList(u8)) Error!void {
+        switch (m.target.format) {
+            .elf => try writeElf(m, gpa, out),
+            .macho => try writeMachO(m, gpa, out),
+        }
     }
 };
 
@@ -383,6 +454,210 @@ fn putName16(out: *std.ArrayList(u8), gpa: std.mem.Allocator, name: []const u8) 
     @memcpy(b[0..name.len], name);
     try out.appendSlice(gpa, &b);
 }
+
+// ---- DWARF ------------------------------------------------------------------------------
+pub const dwarf = struct {
+    pub const lang_c99: u16 = 0x000c;
+    pub const lang_rust: u16 = 0x001c;
+    const version = 4;
+    const addr_size = 8;
+    const kinds = [_]SectionKind{ .debug_abbrev, .debug_info, .debug_line, .debug_ranges };
+    fn isSection(k: SectionKind) bool {
+        return std.mem.indexOfScalar(SectionKind, &kinds, k) != null;
+    }
+    const tag_compile_unit = 0x11;
+    const tag_subprogram = 0x2e;
+    const children_no = 0;
+    const children_yes = 1;
+    const at_name = 0x03;
+    const at_stmt_list = 0x10;
+    const at_low_pc = 0x11;
+    const at_high_pc = 0x12;
+    const at_language = 0x13;
+    const at_comp_dir = 0x1b;
+    const at_producer = 0x25;
+    const at_ranges = 0x55;
+    const form_addr = 0x01;
+    const form_data2 = 0x05;
+    const form_data4 = 0x06;
+    const form_string = 0x08;
+    const form_sec_offset = 0x17;
+    const cu_abbrev = 1;
+    const subprogram_abbrev = 2;
+    const producer = "zjit";
+    // Line programs: standard opcodes only.
+    const min_inst_length = 1;
+    const max_ops_per_inst = 1;
+    const default_is_stmt = 1;
+    const line_base: i8 = -5;
+    const line_range = 14;
+    const opcode_base = 13;
+    const std_opcode_lengths = [opcode_base - 1]u8{ 0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1 };
+    const lns_copy = 0x01;
+    const lns_advance_pc = 0x02;
+    const lns_advance_line = 0x03;
+    const lns_set_file = 0x04;
+    const lne_end_sequence = 0x01;
+    const lne_set_address = 0x02;
+    /// The first file and line of a sequence.
+    const first_file = 1;
+    const first_line = 1;
+
+    /// Fills the DWARF sections of `d` (a copy of a module, `Module.write`).
+    fn emit(d: *Module, gpa: std.mem.Allocator) Error!void {
+        const elf_obj = d.target.format == .elf;
+        // ELF: section offsets are relocated against symbols at the section starts (a linker
+        // concatenates the sections of all objects); Mach-O debug sections stay in the
+        // objects (dsymutil reads them there), offsets are plain.
+        var start: [kinds.len]?u32 = @splat(null);
+        if (elf_obj) for (kinds, 0..) |k, i| {
+            const names = [kinds.len][]const u8{ "zjit.debug_abbrev", "zjit.debug_info", "zjit.debug_line", "zjit.debug_ranges" };
+            start[i] = @intCast(d.symbols.items.len);
+            try d.symbols.append(gpa, .{ .name = names[i], .binding = .local, .section = k });
+        };
+        const Sec = struct {
+            d: *Module,
+            gpa: std.mem.Allocator,
+            k: SectionKind,
+            fn b(s: @This()) *std.ArrayList(u8) {
+                return &s.d.bytes[@backingInt(s.k)];
+            }
+            fn reloc(s: @This(), kind: RelocKind, sym: u32, addend: i64, width: u32) Error!void {
+                const at = s.b().items.len;
+                try s.d.relocs[@backingInt(s.k)].append(s.gpa, .{ .at = at, .kind = kind, .sym = sym, .addend = addend });
+                try s.b().appendNTimes(s.gpa, 0, width);
+            }
+            /// A 4-byte offset into the section `i` of `kinds` (0: the unit is at its start).
+            fn secOffset(s: @This(), st: ?u32) Error!void {
+                if (st) |sym| return s.reloc(.abs32, sym, 0, 4);
+                try put(s.b(), s.gpa, u32, 0);
+            }
+            fn str(s: @This(), v: []const u8) Error!void {
+                try s.b().appendSlice(s.gpa, v);
+                try s.b().append(s.gpa, 0);
+            }
+        };
+        // .debug_abbrev
+        {
+            const s: Sec = .{ .d = d, .gpa = gpa, .k = .debug_abbrev };
+            const b = s.b();
+            try unwind.uleb(gpa, b, cu_abbrev);
+            try unwind.uleb(gpa, b, tag_compile_unit);
+            try b.append(gpa, children_yes);
+            const attrs = [_][2]u8{
+                .{ at_producer, form_string },
+                .{ at_language, form_data2 },
+                .{ at_name, form_string },
+                .{ at_comp_dir, form_string },
+                .{ at_stmt_list, form_sec_offset },
+                .{ at_low_pc, form_addr },
+                .{ at_ranges, form_sec_offset },
+            };
+            for (attrs) |a| {
+                try unwind.uleb(gpa, b, a[0]);
+                try unwind.uleb(gpa, b, a[1]);
+            }
+            try b.appendSlice(gpa, &.{ 0, 0 }); // end of attributes
+            // One per function: dsymutil keeps only the units whose functions it can map.
+            try unwind.uleb(gpa, b, subprogram_abbrev);
+            try unwind.uleb(gpa, b, tag_subprogram);
+            try b.append(gpa, children_no);
+            const sub_attrs = [_][2]u8{
+                .{ at_name, form_string },
+                .{ at_low_pc, form_addr },
+                .{ at_high_pc, form_data4 }, // the size (DWARF 4)
+            };
+            for (sub_attrs) |a| {
+                try unwind.uleb(gpa, b, a[0]);
+                try unwind.uleb(gpa, b, a[1]);
+            }
+            try b.appendSlice(gpa, &.{ 0, 0, 0 }); // end of attributes, end of abbreviations
+        }
+        // .debug_info: the compile unit, its code in `DW_AT_ranges` (base address 0).
+        {
+            const s: Sec = .{ .d = d, .gpa = gpa, .k = .debug_info };
+            const b = s.b();
+            try put(b, gpa, u32, 0); // unit_length
+            try put(b, gpa, u16, version);
+            try s.secOffset(start[0]);
+            try b.append(gpa, addr_size);
+            try unwind.uleb(gpa, b, cu_abbrev);
+            try s.str(producer);
+            try put(b, gpa, u16, d.debug.language);
+            try s.str(d.debug.name);
+            try s.str(d.debug.comp_dir);
+            try s.secOffset(start[2]);
+            try put(b, gpa, u64, 0);
+            try s.secOffset(start[3]);
+            for (d.line_funcs.items) |lf| {
+                try unwind.uleb(gpa, b, subprogram_abbrev);
+                try s.str(d.symbols.items[lf.sym].name);
+                try s.reloc(.abs64, lf.sym, 0, addr_size);
+                try put(b, gpa, u32, lf.size);
+            }
+            try b.append(gpa, 0); // end of the unit's children
+            std.mem.writeInt(u32, b.items[0..4], @intCast(b.items.len - 4), .little);
+        }
+        // .debug_ranges
+        {
+            const s: Sec = .{ .d = d, .gpa = gpa, .k = .debug_ranges };
+            for (d.line_funcs.items) |lf| {
+                try s.reloc(.abs64, lf.sym, 0, addr_size);
+                try s.reloc(.abs64, lf.sym, lf.size, addr_size);
+            }
+            try s.b().appendNTimes(gpa, 0, 2 * addr_size);
+        }
+        // .debug_line
+        {
+            const s: Sec = .{ .d = d, .gpa = gpa, .k = .debug_line };
+            const b = s.b();
+            try put(b, gpa, u32, 0); // unit_length
+            try put(b, gpa, u16, version);
+            try put(b, gpa, u32, 0); // header_length
+            const hdr = b.items.len;
+            try b.appendSlice(gpa, &.{ min_inst_length, max_ops_per_inst, default_is_stmt, @bitCast(line_base), line_range, opcode_base });
+            try b.appendSlice(gpa, &std_opcode_lengths);
+            try b.append(gpa, 0); // no include directories
+            for (d.files.items) |n| {
+                try s.str(n);
+                try b.appendSlice(gpa, &.{ 0, 0, 0 }); // directory, mtime, length
+            }
+            try b.append(gpa, 0);
+            std.mem.writeInt(u32, b.items[hdr - 4 ..][0..4], @intCast(b.items.len - hdr), .little);
+            for (d.line_funcs.items) |lf| {
+                try b.appendSlice(gpa, &.{ 0, 1 + addr_size, lne_set_address });
+                try s.reloc(.abs64, lf.sym, 0, addr_size);
+                var at: u32 = 0;
+                var fi: u32 = first_file;
+                var line: i64 = first_line;
+                for (d.line_rows.items[lf.first..][0..lf.len]) |r| {
+                    if (r.file + 1 != fi) {
+                        fi = r.file + 1;
+                        try b.append(gpa, lns_set_file);
+                        try unwind.uleb(gpa, b, fi);
+                    }
+                    if (r.line != line) {
+                        try b.append(gpa, lns_advance_line);
+                        try unwind.sleb(gpa, b, @as(i64, r.line) - line);
+                        line = r.line;
+                    }
+                    if (r.at != at) {
+                        try b.append(gpa, lns_advance_pc);
+                        try unwind.uleb(gpa, b, r.at - at);
+                        at = r.at;
+                    }
+                    try b.append(gpa, lns_copy);
+                }
+                if (lf.size > at) {
+                    try b.append(gpa, lns_advance_pc);
+                    try unwind.uleb(gpa, b, lf.size - at);
+                }
+                try b.appendSlice(gpa, &.{ 0, 1, lne_end_sequence });
+            }
+            std.mem.writeInt(u32, b.items[0..4], @intCast(b.items.len - 4), .little);
+        }
+    }
+};
 
 /// Section header indices (from 1) of the sections an object has: the base ones, then the
 /// others with contents (0: not written).
@@ -485,7 +760,7 @@ const elf = struct {
     const r_aarch64_call26 = 283;
     const r_aarch64_adr_got_page = 311;
     const r_aarch64_ld64_got_lo12_nc = 312;
-    const names = [num_sections][]const u8{ ".text", ".rodata", ".data.rel.ro", ".data", ".bss", ".gcc_except_table", ".eh_frame", "" };
+    const names = [num_sections][]const u8{ ".text", ".rodata", ".data.rel.ro", ".data", ".bss", ".gcc_except_table", ".eh_frame", "", ".debug_abbrev", ".debug_info", ".debug_line", ".debug_ranges" };
 
     fn relType(k: RelocKind, arch: Arch) u32 {
         return switch (k) {
@@ -507,6 +782,7 @@ const elf = struct {
             .text => shf_alloc | shf_execinstr,
             .rodata, .except_table, .eh_frame, .compact_unwind => shf_alloc,
             .relro, .data, .bss => shf_alloc | shf_write,
+            .debug_abbrev, .debug_info, .debug_line, .debug_ranges => 0,
         };
     }
     fn sectionType(k: SectionKind, arch: Arch) u32 {
@@ -718,13 +994,17 @@ const macho = struct {
         .{ "__gcc_except_tab", "__TEXT" },
         .{ "__eh_frame", "__TEXT" },
         .{ "__compact_unwind", "__LD" },
+        .{ "__debug_abbrev", "__DWARF" },
+        .{ "__debug_info", "__DWARF" },
+        .{ "__debug_line", "__DWARF" },
+        .{ "__debug_ranges", "__DWARF" },
     };
     fn flags(k: SectionKind) u32 {
         return switch (k) {
             .bss => s_zerofill,
             .text => s_regular | s_attr_pure_instructions | s_attr_some_instructions,
             // Read by the linker (into `__unwind_info`), not loaded.
-            .compact_unwind => s_regular | s_attr_debug,
+            .compact_unwind, .debug_abbrev, .debug_info, .debug_line, .debug_ranges => s_regular | s_attr_debug,
             else => s_regular,
         };
     }
@@ -783,6 +1063,17 @@ fn writeMachO(m: *const Module, gpa: std.mem.Allocator, out: *std.ArrayList(u8))
     vm = std.mem.alignForward(u64, vm, m.aligns[bss]);
     addrs[bss] = vm;
     vm += m.bss_size;
+    // DWARF addresses are section-relative (as compilers write them): the field holds the
+    // address in the object, which dsymutil maps through the debug map.
+    for (dwarf.kinds) |k| for (m.relocs[@backingInt(k)].items) |r| {
+        const ts = m.symbols.items[r.sym].section orelse return error.UnsupportedRelocation;
+        const v = addrs[@backingInt(ts)] + m.symbols.items[r.sym].offset;
+        const at = contents[@backingInt(k)][r.at..];
+        switch (r.kind) {
+            .abs64 => std.mem.writeInt(u64, at[0..8], v +% @as(u64, @bitCast(r.addend)), .little),
+            else => return error.UnsupportedRelocation,
+        }
+    };
     const cmds_size = macho.segment_size + macho.section_size * nsec + macho.build_version_size + macho.symtab_size + macho.dysymtab_size;
     const data_start = std.mem.alignForward(u64, macho.header_size + cmds_size, code_align);
     var file_offs: [num_sections]u64 = undefined;
@@ -895,7 +1186,10 @@ fn writeMachO(m: *const Module, gpa: std.mem.Allocator, out: *std.ArrayList(u8))
         for (m.relocs[i].items) |r| {
             const inf = macho.info(r.kind, m.target.arch);
             try put(out, gpa, i32, std.math.cast(i32, r.at) orelse return error.ObjectTooLarge);
-            const word: u32 = ord.index[r.sym] | (@as(u32, @intFromBool(inf.pcrel)) << 24) | (@as(u32, inf.len) << 25) | (1 << 27) | (@as(u32, inf.type) << 28);
+            // DWARF: against the target's section (from 1), not extern.
+            const local = dwarf.isSection(@fromBackingInt(@intCast(i)));
+            const target: u32 = if (local) secidx[@backingInt(m.symbols.items[r.sym].section.?)] else ord.index[r.sym];
+            const word: u32 = target | (@as(u32, @intFromBool(inf.pcrel)) << 24) | (@as(u32, inf.len) << 25) | (@as(u32, @intFromBool(!local)) << 27) | (@as(u32, inf.type) << 28);
             try put(out, gpa, u32, word);
         }
     }
@@ -1119,4 +1413,125 @@ test "object: compact unwind entries (Mach-O)" {
         // No ELF unwind sections in a Mach-O object.
         try t.expect(std.mem.indexOf(u8, o, "__eh_frame") == null);
     }
+}
+
+/// Rows (address, file, line) of a DWARF 4 line program with standard opcodes only (what
+/// `dwarf.emit` writes), and the end addresses of its sequences.
+fn decodeLines(sec: []const u8, rows: *std.ArrayList([3]u64), ends: *std.ArrayList(u64)) !void {
+    const unit_end = 4 + std.mem.readInt(u32, sec[0..4], .little);
+    const header_end = 10 + std.mem.readInt(u32, sec[6..10], .little);
+    var i: usize = header_end;
+    var addr: u64 = 0;
+    var file: u64 = 1;
+    var line: i64 = 1;
+    const Leb = struct {
+        fn u(s: []const u8, p: *usize) u64 {
+            var r: u64 = 0;
+            var sh: u6 = 0;
+            while (true) {
+                const b = s[p.*];
+                p.* += 1;
+                r |= @as(u64, b & 0x7F) << sh;
+                if (b & 0x80 == 0) return r;
+                sh += 7;
+            }
+        }
+        fn s_(s: []const u8, p: *usize) i64 {
+            var r: i64 = 0;
+            var sh: u6 = 0;
+            while (true) {
+                const b = s[p.*];
+                p.* += 1;
+                r |= @as(i64, b & 0x7F) << sh;
+                sh += 7;
+                if (b & 0x80 == 0) {
+                    if (b & 0x40 != 0 and sh < 64) r |= @as(i64, -1) << sh;
+                    return r;
+                }
+            }
+        }
+    };
+    while (i < unit_end) {
+        const op = sec[i];
+        i += 1;
+        switch (op) {
+            0 => {
+                const len = Leb.u(sec, &i);
+                const sub = sec[i];
+                if (sub == dwarf.lne_set_address) {
+                    addr = std.mem.readInt(u64, sec[i + 1 ..][0..8], .little);
+                } else if (sub == dwarf.lne_end_sequence) {
+                    try ends.append(t.allocator, addr);
+                    addr = 0;
+                    file = 1;
+                    line = 1;
+                } else return error.BadOpcode;
+                i += len;
+            },
+            dwarf.lns_copy => try rows.append(t.allocator, .{ addr, file, @intCast(line) }),
+            dwarf.lns_advance_pc => addr += Leb.u(sec, &i),
+            dwarf.lns_advance_line => line += Leb.s_(sec, &i),
+            dwarf.lns_set_file => file = Leb.u(sec, &i),
+            else => return error.BadOpcode,
+        }
+    }
+}
+
+test "object: DWARF line tables" {
+    const src =
+        \\func f 2
+        \\e:
+        \\  loc "src/a.rs" 10
+        \\  v2 = add v0 v1
+        \\  loc "src/a.rs" 12
+        \\  v3 = call @g v2
+        \\  loc "src/b.rs" 3
+        \\  v4 = mul v3 v2
+        \\  ret v4
+        \\
+    ;
+    for ([_]Format{ .elf, .macho }) |format| for ([_]Arch{ .x86_64, .aarch64 }) |arch| {
+        var m = Module.init(t.allocator, .{ .format = format, .arch = arch });
+        defer m.deinit();
+        m.debug = .{ .name = "a.rs", .comp_dir = "/work", .language = dwarf.lang_rust };
+        var f = try ir.parse(t.allocator, src);
+        defer f.deinit();
+        try m.addFunc(t.allocator, &f, try m.symbol("f"), .global);
+        try m.addFunc(t.allocator, &f, try m.symbol("f2"), .local);
+        const o = try m.write(t.allocator);
+        defer t.allocator.free(o);
+        // Writing does not change the module.
+        const o2 = try m.write(t.allocator);
+        defer t.allocator.free(o2);
+        try t.expectEqualSlices(u8, o, o2);
+        try t.expectEqual(@as(usize, 0), m.bytes[@backingInt(SectionKind.debug_line)].items.len);
+        if (format == .elf) {
+            const dl = elfSection(o, ".debug_line").?;
+            try t.expect(elfSection(o, ".rela.debug_info") != null);
+            try t.expect(elfSection(o, ".rela.debug_line") != null);
+            try t.expect(elfSection(o, ".debug_abbrev") != null and elfSection(o, ".debug_ranges") != null);
+            var rows: std.ArrayList([3]u64) = .empty;
+            defer rows.deinit(t.allocator);
+            var ends: std.ArrayList(u64) = .empty;
+            defer ends.deinit(t.allocator);
+            try decodeLines(o[dl[0]..][0..dl[1]], &rows, &ends);
+            // Two sequences (one per function) of three rows: a.rs:10, a.rs:12, b.rs:3.
+            try t.expectEqual(@as(usize, 2), ends.items.len);
+            try t.expectEqual(@as(usize, 6), rows.items.len);
+            for (0..2) |s| {
+                const r = rows.items[3 * s ..][0..3];
+                try t.expectEqual([3]u64{ r[0][0], 1, 10 }, r[0]);
+                try t.expect(r[1][0] > r[0][0] and r[2][0] > r[1][0]);
+                try t.expectEqual(@as(u64, 12), r[1][2]);
+                try t.expectEqual([2]u64{ 2, 3 }, [2]u64{ r[2][1], r[2][2] });
+                try t.expect(ends.items[s] > r[2][0]);
+            }
+            const info = elfSection(o, ".debug_info").?;
+            try t.expect(std.mem.indexOf(u8, o[info[0]..][0..info[1]], "/work\x00") != null);
+        } else {
+            try t.expect(std.mem.indexOf(u8, o, "__debug_line") != null);
+            try t.expect(std.mem.indexOf(u8, o, "__DWARF") != null);
+            try t.expect(std.mem.indexOf(u8, o, "src/b.rs\x00") != null);
+        }
+    };
 }
