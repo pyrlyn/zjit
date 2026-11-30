@@ -29,6 +29,7 @@ const bytes = try m.write(gpa); // the .o file
 | Direct address | `R_X86_64_PC32`, `ADR_PREL_PG_HI21` + `ADD_ABS_LO12_NC` | `X86_64_RELOC_SIGNED`, `ARM64_RELOC_PAGE21` + `PAGEOFF12` |
 | Data addresses | `R_X86_64_64`, `R_AARCH64_ABS64` (explicit addends) | `*_RELOC_UNSIGNED` (implicit addends) |
 | Unwind tables | `.eh_frame` (CIE + FDE per function, `R_X86_64_PC32` / `R_AARCH64_PREL32`), `.gcc_except_table` | `__LD,__compact_unwind` (one entry per function), `__TEXT,__gcc_except_tab` |
+| Line tables | `.debug_abbrev`, `.debug_info`, `.debug_ranges`, `.debug_line` (DWARF 4; `R_*_ABS64` addresses, `R_*_ABS32` section offsets) | `__DWARF,__debug_*` (section-relative `*_RELOC_UNSIGNED` addresses, read by dsymutil) |
 
 - Symbols: `Module.symbol(name)` creates or finds a symbol; it stays undefined (imported) until
   `addFunc` / `addCode` / `addData` / `addBss` defines it, `local`, `global` or `weak`
@@ -54,6 +55,14 @@ const bytes = try m.write(gpa); // the .o file
   exact the compilers lay frames out for them in object mode: the AArch64 Compiler saves
   whole register pairs for Mach-O, the x86-64 Compiler gives every function that calls or
   saves registers an rbp frame.
+- Line tables (when a function has `loc` positions): one compile unit per object
+  (`Module.debug`: name, compilation directory, `DW_LANG_*` language; producer `zjit`) with a
+  `DW_TAG_subprogram` (name, `low_pc`, size) per function with positions, its ranges in
+  `.debug_ranges`, and one line program sequence per function (standard opcodes, one row per
+  position at the offset of the first instruction of its op, file numbers in order of first
+  use). Positions are statement lines only: no columns, no variables or types, no inlining.
+  Debuggers (lldb, gdb) and symbolizers (`atos`, `llvm-symbolizer`) map addresses to lines;
+  on macOS run `dsymutil` on the linked image (Apple ld leaves DWARF in the objects).
 - Code with relocations cannot be loaded by `JitRuntime` / `JitPool` (`error.UnresolvedRelocations`).
 
 ## Object-code IR (`src/core/ir.zig`)
@@ -73,6 +82,7 @@ const bytes = try m.write(gpa); // the .o file
 | `personality @__gxx_personality_v0` (before the first block) | the personality routine of the function's landing pads |
 | `v3 = call @f v1 unwind pad` | a call whose exceptions land in block `pad` (any call form) |
 | `v5 = landingpad` / `v5 = landingpad.catch` | first op of a landing pad: the exception object (x0 / rax); `.catch` catches everything, otherwise a cleanup (resume with `call @_Unwind_Resume v5`) |
+| `loc "src/lib.rs" 42` (in a block) | source position of the next op (and the ops after it): DWARF line tables |
 | `v4 = load.u8/s8/u16/s16/u32/s32 v1 0` | narrow load, zero- or sign-extended to 64 bits |
 | `store.i8/i16/i32 v1 0 v4` | narrow store of the low bits |
 
@@ -129,13 +139,14 @@ const bytes = try m.write(gpa); // the .o file
 
 ```sh
 llvm-readobj --sections --relocs --symbols zig-out/objects/elf-x86_64.o
+llvm-dwarfdump --verify --debug-line zig-out/objects/elf-aarch64.o  # `half` has positions
 llvm-objdump -d -r zig-out/objects/macho-aarch64.o
 clang -arch x86_64 -o t tests/objects/main.c zig-out/objects/macho-x86_64.o && ./t  # Apple ld
 ```
 
 ## Limitations
 
-- No debug information (DWARF): debuggers show no source lines.
+- Debug information is line tables only (no columns, variables, types or inlined frames).
 - Unwind tables describe function bodies, not epilogs (no asynchronous unwinding, e.g. from
   a signal handler in an epilog); Mach-O functions always use compact unwind (no
   `__eh_frame` fallback).

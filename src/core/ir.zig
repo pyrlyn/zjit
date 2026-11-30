@@ -2415,3 +2415,58 @@ test "ir: landing pads - text, verify, live-in check" {
     try t.expectError(error.UnknownLabel, parse(t.allocator, "func f 1\ne:\n  v1 = call @g v0 unwind nowhere\n  ret v1\n"));
     try t.expectError(error.Syntax, parse(t.allocator, "func f 1\ne:\n  v1 = landingpad.cleanup\n  ret v1\n"));
 }
+
+test "ir: source positions - text, verify, block parameter lowering" {
+    const src =
+        \\func f 1
+        \\e:
+        \\  loc "a.rs" 3
+        \\  v1 = const 0
+        \\  br loop v0 v1
+        \\loop(v2 v3):
+        \\  loc "b.rs" 7
+        \\  v4 = add v3 v2
+        \\  v5 = const 1
+        \\  loc "a.rs" 9
+        \\  v6 = sub v2 v5
+        \\  cbr gt v6 v1 loop:v6:v4 done:v4
+        \\done(v7):
+        \\  ret v7
+        \\
+    ;
+    var f = try parse(t.allocator, src);
+    defer f.deinit();
+    try f.verifySsa(t.allocator);
+    try t.expect(f.needsObject());
+    try t.expectEqual(@as(usize, 2), f.files.items.len);
+    try t.expectEqual(@as(usize, 3), f.locs.items.len);
+    try t.expectEqual(@as(i64, 10), try interpret(&f, &.{4}, 1 << 10));
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(t.allocator);
+    try f.print(t.allocator, &out);
+    try t.expectEqualStrings(src, out.items);
+    // Lowering inserts copies before the branches: the positions keep their ops.
+    var g = try f.lowerBlockParams(t.allocator);
+    defer g.deinit();
+    try g.verify();
+    for (g.locs.items, [_]std.meta.Tag(Op){ .@"const", .arith, .arith }) |l, want|
+        try t.expectEqual(want, std.meta.activeTag(g.blocks.items[l.block].ops.items[l.op]));
+    try t.expectEqual(@as(i64, 10), try interpret(&g, &.{4}, 1 << 10));
+    // Out of range, out of order, an unknown file.
+    const bad = [_]Loc{
+        .{ .block = 0, .op = 2, .file = 0, .line = 1 },
+        .{ .block = 3, .op = 0, .file = 0, .line = 1 },
+        .{ .block = 0, .op = 0, .file = 2, .line = 1 },
+    };
+    for (bad) |l| {
+        var h = try parse(t.allocator, src);
+        defer h.deinit();
+        try h.locs.append(h.alloc(), l);
+        try t.expectError(error.BadLoc, h.verify());
+    }
+    var h = try parse(t.allocator, src);
+    defer h.deinit();
+    std.mem.swap(Loc, &h.locs.items[0], &h.locs.items[1]);
+    try t.expectError(error.BadLoc, h.verify());
+    try t.expectError(error.Syntax, parse(t.allocator, "func f 1\ne:\n  loc a.rs 3\n  ret v0\n"));
+}
