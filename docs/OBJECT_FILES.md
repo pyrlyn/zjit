@@ -60,7 +60,7 @@ const bytes = try m.write(gpa); // the .o file
   `DW_TAG_subprogram` (name, `low_pc`, size) per function with positions, its ranges in
   `.debug_ranges`, and one line program sequence per function (standard opcodes, one row per
   position at the offset of the first instruction of its op, file numbers in order of first
-  use). Positions are statement lines only: no columns, no variables or types, no inlining.
+  use). Positions are lines with an optional column: no variables or types, no inlining.
   Debuggers (lldb, gdb) and symbolizers (`atos`, `llvm-symbolizer`) map addresses to lines;
   on macOS run `dsymutil` on the linked image (Apple ld leaves DWARF in the objects).
 - Code with relocations cannot be loaded by `JitRuntime` / `JitPool` (`error.UnresolvedRelocations`).
@@ -82,7 +82,7 @@ const bytes = try m.write(gpa); // the .o file
 | `personality @__gxx_personality_v0` (before the first block) | the personality routine of the function's landing pads |
 | `v3 = call @f v1 unwind pad` | a call whose exceptions land in block `pad` (any call form) |
 | `v5 = landingpad` / `v5 = landingpad.catch` | first op of a landing pad: the exception object (x0 / rax); `.catch` catches everything, otherwise a cleanup (resume with `call @_Unwind_Resume v5`) |
-| `loc "src/lib.rs" 42` (in a block) | source position of the next op (and the ops after it): DWARF line tables |
+| `loc "src/lib.rs" 42 [7]` (in a block) | source position of the next op (and the ops after it), line and optional column (0 or none: no column): DWARF line tables |
 | `v4 = load.u8/s8/u16/s16/u32/s32 v1 0` | narrow load, zero- or sign-extended to 64 bits |
 | `store.i8/i16/i32 v1 0 v4` | narrow store of the low bits |
 
@@ -146,7 +146,7 @@ clang -arch x86_64 -o t tests/objects/main.c zig-out/objects/macho-x86_64.o && .
 
 ## Limitations
 
-- Debug information is line tables only (no columns, variables, types or inlined frames).
+- Debug information is line tables only (no variables, types or inlined frames).
 - Unwind tables describe function bodies, not epilogs (no asynchronous unwinding, e.g. from
   a signal handler in an epilog); Mach-O functions always use compact unwind (no
   `__eh_frame` fallback).

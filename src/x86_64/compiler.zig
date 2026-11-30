@@ -688,7 +688,7 @@ fn lowerInto(backing: std.mem.Allocator, f0: *const ir.Func, b: anytype, opts: O
             s.pos += 1;
             while (li < f.locs.items.len and f.locs.items[li].block == bi and f.locs.items[li].op == op_i) : (li += 1) {
                 const l = f.locs.items[li];
-                if (try s.mark()) |id| try s.uw.?.lines.append(backing, .{ .at = id, .file = l.file, .line = l.line });
+                if (try s.mark()) |id| try s.uw.?.lines.append(backing, .{ .at = id, .file = l.file, .line = l.line, .column = l.column });
             }
             // `ra.Result.loadsAt` without its binary search: positions only grow.
             while (s.load_next < res.load_order.len) {
