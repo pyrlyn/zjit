@@ -1490,7 +1490,7 @@ test "object: DWARF line tables" {
         \\  ret v4
         \\
     ;
-    for ([_]Format{ .elf, .macho }) |format| for ([_]Arch{ .x86_64, .aarch64 }) |arch| {
+    for ([_]Format{ .elf, .macho }) |format| for (func_arches) |arch| {
         var m = Module.init(t.allocator, .{ .format = format, .arch = arch });
         defer m.deinit();
         m.debug = .{ .name = "a.rs", .comp_dir = "/work", .language = dwarf.lang_rust };
