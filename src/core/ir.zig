@@ -2437,6 +2437,38 @@ test "ir: landing pads - text, verify, live-in check" {
     try t.expectError(error.Syntax, parse(t.allocator, "func f 1\ne:\n  v1 = landingpad.cleanup\n  ret v1\n"));
 }
 
+test "ir: tlsaddr - text, verify" {
+    const src =
+        \\func f 0
+        \\e:
+        \\  v0 = tlsaddr @x
+        \\  v1 = load v0 0
+        \\  ret v1
+        \\
+    ;
+    var f = try parse(t.allocator, src);
+    defer f.deinit();
+    try f.verify();
+    try t.expect(f.needsObject());
+    const c = f.blocks.items[0].ops.items[0].call;
+    try t.expect(c.tls and c.args.len == 0 and std.mem.eql(u8, f.symName(c.sym).name, "x"));
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(t.allocator);
+    try f.print(t.allocator, &out);
+    try t.expectEqualStrings(src, out.items);
+    try t.expectError(error.Syntax, parse(t.allocator, "func f 0\ne:\n  v0 = tlsaddr x\n  ret v0\n"));
+    try t.expectError(error.Syntax, parse(t.allocator, "func f 0\ne:\n  v0 = tlsaddr @x @y\n  ret v0\n"));
+    // A thread-local access has no arguments and lands in no pad.
+    var g = try parse(t.allocator, src);
+    defer g.deinit();
+    const op = &g.blocks.items[0].ops.items[0].call;
+    op.args = &.{1};
+    try t.expectError(error.ArgCountMismatch, g.verify());
+    op.args = &.{};
+    op.ret_ty = .f64;
+    try t.expectError(error.BadTls, g.verify());
+}
+
 test "ir: source positions - text, verify, block parameter lowering" {
     const src =
         \\func f 1

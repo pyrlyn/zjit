@@ -29,6 +29,7 @@ const bytes = try m.write(gpa); // the .o file
 | Direct address | `R_X86_64_PC32`, `ADR_PREL_PG_HI21` + `ADD_ABS_LO12_NC` | `X86_64_RELOC_SIGNED`, `ARM64_RELOC_PAGE21` + `PAGEOFF12` |
 | Data addresses | `R_X86_64_64`, `R_AARCH64_ABS64` (explicit addends) | `*_RELOC_UNSIGNED` (implicit addends) |
 | Unwind tables | `.eh_frame` (CIE + FDE per function, `R_X86_64_PC32` / `R_AARCH64_PREL32`), `.gcc_except_table` | `__LD,__compact_unwind` (one entry per function), `__TEXT,__gcc_except_tab` |
+| Thread-locals (`addTls`, `tlsaddr`) | `.tdata`, `STT_TLS` symbols; x86-64 general dynamic (`R_X86_64_TLSGD` + `call __tls_get_addr@PLT`), AArch64 TLS descriptors (`R_AARCH64_TLSDESC_*`) | `__thread_data` + `__thread_vars` descriptors (`__tlv_bootstrap`); `X86_64_RELOC_TLV`, `ARM64_RELOC_TLVP_LOAD_PAGE21/PAGEOFF12` |
 | Line tables | `.debug_abbrev`, `.debug_info`, `.debug_ranges`, `.debug_line` (DWARF 4; `R_*_ABS64` addresses, `R_*_ABS32` section offsets) | `__DWARF,__debug_*` (section-relative `*_RELOC_UNSIGNED` addresses, read by dsymutil) |
 
 - Symbols: `Module.symbol(name)` creates or finds a symbol; it stays undefined (imported) until
@@ -55,6 +56,14 @@ const bytes = try m.write(gpa); // the .o file
   exact the compilers lay frames out for them in object mode: the AArch64 Compiler saves
   whole register pairs for Mach-O, the x86-64 Compiler gives every function that calls or
   saves registers an rbp frame.
+- Thread-local variables: `addTls(sym, binding, bytes, align, relocs)` defines one with its
+  initial value (zero-initialized ones are written out too: no `.tbss` / `__thread_bss`). On
+  Mach-O the variable's symbol is its TLV descriptor and the value is the local
+  `<sym>$tlv$init`. `v = tlsaddr @sym` gives the address of the calling thread's copy of
+  `sym`, defined here or in another object (C's `_Thread_local`, Rust's `#[thread_local]`):
+  Mach-O calls the descriptor's thunk, ELF x86-64 `__tls_get_addr` (the 16-byte sequence
+  linkers relax), ELF AArch64 the TLS descriptor plus `tpidr_el0`. Every sequence is a call,
+  and the register allocator treats `tlsaddr` as one.
 - Line tables (when a function has `loc` positions): one compile unit per object
   (`Module.debug`: name, compilation directory, `DW_LANG_*` language; producer `zjit`) with a
   `DW_TAG_subprogram` (name, `low_pc`, size) per function with positions, its ranges in
@@ -83,6 +92,7 @@ const bytes = try m.write(gpa); // the .o file
 | `v3 = call @f v1 unwind pad` | a call whose exceptions land in block `pad` (any call form) |
 | `v5 = landingpad` / `v5 = landingpad.catch` | first op of a landing pad: the exception object (x0 / rax); `.catch` catches everything, otherwise a cleanup (resume with `call @_Unwind_Resume v5`) |
 | `loc "src/lib.rs" 42 [7]` (in a block) | source position of the next op (and the ops after it), line and optional column (0 or none: no column): DWARF line tables |
+| `v2 = tlsaddr @x` | address of the calling thread's copy of thread-local `x` (`addTls`, or defined elsewhere) |
 | `v4 = load.u8/s8/u16/s16/u32/s32 v1 0` | narrow load, zero- or sign-extended to 64 bits |
 | `store.i8/i16/i32 v1 0 v4` | narrow store of the low bits |
 
@@ -154,7 +164,9 @@ clang -arch x86_64 -o t tests/objects/main.c zig-out/objects/macho-x86_64.o && .
   so `addFunc` for x86-64 is refused on Windows hosts.
 - No aggregates passed by value (pass pointers to slots, or use pairs and `sret`), no 128-bit
   integers (producers split them into 64-bit halves and call compiler-rt, whose `__udivti3`
-  and friends return pairs), no TLS, no COMDAT/sections per function.
+  and friends return pairs), no COMDAT/sections per function. Thread-locals use the
+  dynamic models only (no initial-exec or local-exec sequences, which linkers may relax to
+  anyway); no emulated TLS.
 - No `udiv`/`urem`/integer compare-to-value ops in the IR; producers emulate them with
   branches.
 

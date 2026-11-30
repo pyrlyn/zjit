@@ -1568,6 +1568,61 @@ fn decodeLines(sec: []const u8, rows: *std.ArrayList([4]u64), ends: *std.ArrayLi
     }
 }
 
+test "object: thread-local variables and their access sequences" {
+    const src =
+        \\func bump 0
+        \\e:
+        \\  v0 = tlsaddr @tv
+        \\  v1 = load v0 0
+        \\  ret v1
+        \\
+    ;
+    for ([_]Format{ .elf, .macho }) |format| for (func_arches) |arch| {
+        var m = Module.init(t.allocator, .{ .format = format, .arch = arch });
+        defer m.deinit();
+        var f = try ir.parse(t.allocator, src);
+        defer f.deinit();
+        try m.addFunc(t.allocator, &f, try m.symbol("bump"), .global);
+        const tv = try m.symbol("tv");
+        try m.addTls(tv, .global, &.{ 1, 2, 3, 4, 5, 6, 7, 8 }, 8, &.{});
+        try t.expectError(error.DuplicateSymbol, m.addTls(tv, .global, &.{0}, 1, &.{}));
+        var kinds: std.ArrayList(RelocKind) = .empty;
+        defer kinds.deinit(t.allocator);
+        for (m.relocs[@backingInt(SectionKind.text)].items) |r| try kinds.append(t.allocator, r.kind);
+        const want: []const RelocKind = switch (format) {
+            .elf => if (arch == .x86_64) &.{ .x86_tlsgd_pcrel32, .x86_branch32 } else &.{ .a64_tlsdesc_page21, .a64_tlsdesc_ld64_lo12, .a64_tlsdesc_add_lo12, .a64_tlsdesc_call },
+            .macho => if (arch == .x86_64) &.{.x86_tlv_pcrel32} else &.{ .a64_tlvp_page21, .a64_tlvp_pageoff12 },
+        };
+        try t.expectEqualSlices(RelocKind, want, kinds.items);
+        const o = try m.write(t.allocator);
+        defer t.allocator.free(o);
+        switch (format) {
+            .elf => {
+                const td = elfSection(o, ".tdata").?;
+                try t.expectEqualSlices(u8, &.{ 1, 2, 3, 4, 5, 6, 7, 8 }, o[td[0]..][0..8]);
+                try t.expectEqual(SectionKind.tdata, m.symbols.items[tv].section.?);
+                if (arch == .x86_64) try t.expect(m.by_name.get("__tls_get_addr") != null);
+            },
+            .macho => {
+                // The descriptor (thunk, key, value) holds the variable's symbol; the value is local.
+                try t.expectEqual(SectionKind.tvars, m.symbols.items[tv].section.?);
+                const init_sym = m.by_name.get("tv$tlv$init").?;
+                try t.expectEqual(Binding.local, m.symbols.items[init_sym].binding);
+                const rs = m.relocs[@backingInt(SectionKind.tvars)].items;
+                try t.expectEqual(@as(usize, 2), rs.len);
+                try t.expectEqual(m.by_name.get("_tlv_bootstrap").?, rs[0].sym);
+                try t.expectEqual(init_sym, rs[1].sym);
+                try t.expect(std.mem.indexOf(u8, o, "__thread_vars") != null and std.mem.indexOf(u8, o, "__thread_data") != null);
+            },
+        }
+    };
+    // A sequence of one format is refused in the other.
+    var m = Module.init(t.allocator, .{ .format = .elf, .arch = .aarch64 });
+    defer m.deinit();
+    const s = try m.symbol("x");
+    try t.expectError(error.UnsupportedRelocation, m.addCode(s, .global, &.{ 0, 0, 0, 0 }, &.{.{ .at = 0, .kind = .a64_tlvp_page21, .sym = 0 }}, &.{s}));
+}
+
 test "object: DWARF line tables" {
     const src =
         \\func f 2
