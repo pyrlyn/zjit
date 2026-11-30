@@ -70,6 +70,11 @@ pub const SectionKind = enum(u8) {
     debug_info,
     debug_line,
     debug_ranges,
+    /// Initial values of thread-local variables (`addTls`): ELF `.tdata`, Mach-O
+    /// `__DATA,__thread_data`.
+    tdata,
+    /// Mach-O TLV descriptors (`__DATA,__thread_vars`), the symbols of thread-local variables.
+    tvars,
 };
 const num_sections: u32 = @typeInfo(SectionKind).@"enum".field_names.len;
 /// The sections every object has (the others only with contents).
@@ -191,13 +196,18 @@ pub const Module = struct {
     pub fn addCode(m: *Module, sym: u32, binding: Binding, code: []const u8, relocs: []const Reloc, syms: []const u32) Error!void {
         for (relocs) |r| {
             if (r.sym >= syms.len or syms[r.sym] >= m.symbols.items.len or r.at + relocWidth(r.kind) > code.len) return error.BadRelocation;
-            if (!kindFits(r.kind, m.target.arch)) return error.UnsupportedRelocation;
+            if (!kindFits(r.kind, m.target)) return error.UnsupportedRelocation;
         }
         const at = try m.define(sym, binding, .text, code_align);
         try m.bytes[@backingInt(SectionKind.text)].appendSlice(m.gpa, code);
         m.symbols.items[sym].size = code.len;
         for (relocs) |r| {
             try m.relocs[@backingInt(SectionKind.text)].append(m.gpa, .{ .at = at + r.at, .kind = r.kind, .sym = syms[r.sym], .addend = r.addend });
+            // The general dynamic sequence ends in `call __tls_get_addr@PLT`.
+            if (r.kind == .x86_tlsgd_pcrel32) {
+                const get = try m.symbol("__tls_get_addr");
+                try m.relocs[@backingInt(SectionKind.text)].append(m.gpa, .{ .at = at + r.at + tlsgd_call_field, .kind = .x86_branch32, .sym = get, .addend = r.addend });
+            }
         }
     }
 
@@ -210,6 +220,33 @@ pub const Module = struct {
         m.symbols.items[sym].size = bytes.len;
         for (relocs) |r| {
             try m.relocs[@backingInt(kind)].append(m.gpa, .{ .at = at + r.at, .kind = .abs64, .sym = r.sym, .addend = r.addend });
+        }
+    }
+
+    /// Mach-O: the suffix of the symbol of a thread-local variable's initial value, and the
+    /// size of its TLV descriptor (thunk, key, offset: `__tlv_bootstrap`, 0, the value).
+    const tlv_init_suffix = "$tlv$init";
+    const tlv_descriptor = 24;
+    const tlv_init_at = 16;
+
+    /// Defines `sym` as a thread-local variable whose every thread starts with `bytes`
+    /// (aligned to `al`, with 64-bit address relocations), read by `ir` `tlsaddr`. ELF: an
+    /// `STT_TLS` symbol in `.tdata`; Mach-O: a TLV descriptor in `__thread_vars` whose value is
+    /// the local `<sym>$tlv$init` in `__thread_data`.
+    pub fn addTls(m: *Module, sym: u32, binding: Binding, bytes: []const u8, al: u32, relocs: []const DataReloc) Error!void {
+        switch (m.target.format) {
+            .elf => try m.addData(sym, binding, .tdata, bytes, al, relocs),
+            .macho => {
+                if (m.symbols.items[sym].section != null) return error.DuplicateSymbol;
+                const name = try std.mem.concat(m.gpa, u8, &.{ m.symbols.items[sym].name, tlv_init_suffix });
+                defer m.gpa.free(name);
+                const value = try m.symbol(name);
+                try m.addData(value, .local, .tdata, bytes, al, relocs);
+                const zero: [tlv_descriptor]u8 = @splat(0);
+                // `__tlv_bootstrap` (the writer adds the C prefix).
+                const bootstrap = try m.symbol("_tlv_bootstrap");
+                try m.addData(sym, binding, .tvars, &zero, 8, &.{ .{ .at = 0, .sym = bootstrap }, .{ .at = tlv_init_at, .sym = value } });
+            },
         }
     }
 
@@ -352,7 +389,7 @@ pub const Module = struct {
             .x86_64 => if (comptime opts.x86_64) {
                 // The x86-64 Compiler follows the host's calling convention family.
                 if (comptime @import("builtin").os.tag == .windows) return error.UnsupportedTarget;
-                _ = try @import("../x86_64/compiler.zig").compile(gpa, f, &cb, .{ .unwind = &info });
+                _ = try @import("../x86_64/compiler.zig").compile(gpa, f, &cb, .{ .unwind = &info, .macho = m.target.format == .macho });
             } else return error.UnsupportedTarget,
             .aarch64 => if (comptime opts.aarch64) {
                 // Apple's AAPCS64 variant for Mach-O (`abi.Conv.apple_arm64`), whose compact
@@ -427,10 +464,20 @@ pub const Module = struct {
     }
 };
 
-fn kindFits(k: RelocKind, arch: Arch) bool {
+/// ELF x86-64 general dynamic: the `call` field is 8 bytes after the `lea` field
+/// (`lea rdi, [rip + x@TLSGD]` = 66 48 8D 3D disp32, then 66 66 48 E8 rel32).
+const tlsgd_call_field = 8;
+
+fn kindFits(k: RelocKind, target: Target) bool {
+    const arch = target.arch;
+    const is_macho = target.format == .macho;
     return switch (k) {
         .x86_branch32, .x86_pcrel32, .x86_got_pcrel32 => arch == .x86_64,
         .a64_call26, .a64_page21, .a64_pageoff12, .a64_got_page21, .a64_got_pageoff12 => arch == .aarch64,
+        .x86_tlv_pcrel32 => arch == .x86_64 and is_macho,
+        .x86_tlsgd_pcrel32 => arch == .x86_64 and !is_macho,
+        .a64_tlvp_page21, .a64_tlvp_pageoff12 => arch == .aarch64 and is_macho,
+        .a64_tlsdesc_page21, .a64_tlsdesc_ld64_lo12, .a64_tlsdesc_add_lo12, .a64_tlsdesc_call => arch == .aarch64 and !is_macho,
         // Data only (`Module.addUnwind`).
         .abs64 => true,
         .abs32, .pcrel32 => false,
@@ -754,6 +801,13 @@ const elf = struct {
     const stt_notype = 0;
     const stt_object = 1;
     const stt_func = 2;
+    const stt_tls = 6;
+    const shf_tls = 0x400;
+    const r_x86_64_tlsgd = 19;
+    const r_aarch64_tlsdesc_adr_page21 = 562;
+    const r_aarch64_tlsdesc_ld64_lo12 = 563;
+    const r_aarch64_tlsdesc_add_lo12 = 564;
+    const r_aarch64_tlsdesc_call = 569;
     const sht_x86_64_unwind = 0x70000001;
     const r_x86_64_64 = 1;
     const r_x86_64_pc32 = 2;
@@ -768,7 +822,7 @@ const elf = struct {
     const r_aarch64_call26 = 283;
     const r_aarch64_adr_got_page = 311;
     const r_aarch64_ld64_got_lo12_nc = 312;
-    const names = [num_sections][]const u8{ ".text", ".rodata", ".data.rel.ro", ".data", ".bss", ".gcc_except_table", ".eh_frame", "", ".debug_abbrev", ".debug_info", ".debug_line", ".debug_ranges" };
+    const names = [num_sections][]const u8{ ".text", ".rodata", ".data.rel.ro", ".data", ".bss", ".gcc_except_table", ".eh_frame", "", ".debug_abbrev", ".debug_info", ".debug_line", ".debug_ranges", ".tdata", "" };
 
     fn relType(k: RelocKind, arch: Arch) u32 {
         return switch (k) {
@@ -780,6 +834,13 @@ const elf = struct {
             .a64_pageoff12 => r_aarch64_add_abs_lo12_nc,
             .a64_got_page21 => r_aarch64_adr_got_page,
             .a64_got_pageoff12 => r_aarch64_ld64_got_lo12_nc,
+            .x86_tlsgd_pcrel32 => r_x86_64_tlsgd,
+            .a64_tlsdesc_page21 => r_aarch64_tlsdesc_adr_page21,
+            .a64_tlsdesc_ld64_lo12 => r_aarch64_tlsdesc_ld64_lo12,
+            .a64_tlsdesc_add_lo12 => r_aarch64_tlsdesc_add_lo12,
+            .a64_tlsdesc_call => r_aarch64_tlsdesc_call,
+            // Mach-O only (`kindFits`).
+            .x86_tlv_pcrel32, .a64_tlvp_page21, .a64_tlvp_pageoff12 => unreachable,
             .abs64 => if (arch == .x86_64) r_x86_64_64 else r_aarch64_abs64,
             .abs32 => if (arch == .x86_64) r_x86_64_32 else r_aarch64_abs32,
             .pcrel32 => if (arch == .x86_64) r_x86_64_pc32 else r_aarch64_prel32,
@@ -789,7 +850,8 @@ const elf = struct {
         return switch (k) {
             .text => shf_alloc | shf_execinstr,
             .rodata, .except_table, .eh_frame, .compact_unwind => shf_alloc,
-            .relro, .data, .bss => shf_alloc | shf_write,
+            .relro, .data, .bss, .tvars => shf_alloc | shf_write,
+            .tdata => shf_alloc | shf_write | shf_tls,
             .debug_abbrev, .debug_info, .debug_line, .debug_ranges => 0,
         };
     }
@@ -859,7 +921,11 @@ fn writeElf(m: *const Module, gpa: std.mem.Allocator, out: *std.ArrayList(u8)) E
             .global => elf.stb_global,
             .weak => elf.stb_weak,
         };
-        const typ: u8 = if (s.section) |k| (if (k == .text) elf.stt_func else elf.stt_object) else elf.stt_notype;
+        const typ: u8 = if (s.section) |k| switch (k) {
+            .text => elf.stt_func,
+            .tdata => elf.stt_tls,
+            else => elf.stt_object,
+        } else elf.stt_notype;
         try put(out, gpa, u32, name);
         try out.append(gpa, (bind << 4) | typ);
         try out.append(gpa, if (s.hidden and s.section != null) elf.stv_hidden else elf.stv_default);
@@ -972,6 +1038,8 @@ const macho = struct {
     const s_regular = 0;
     const s_zerofill = 1;
     const s_attr_debug = 0x02000000;
+    const s_thread_local_regular = 0x11;
+    const s_thread_local_variables = 0x13;
     const s_attr_pure_instructions = 0x80000000;
     const s_attr_some_instructions = 0x400;
     const n_ext = 0x1;
@@ -990,6 +1058,9 @@ const macho = struct {
     const x86_64_reloc_signed = 1;
     const x86_64_reloc_branch = 2;
     const x86_64_reloc_got_load = 3;
+    const x86_64_reloc_tlv = 9;
+    const arm64_reloc_tlvp_load_page21 = 8;
+    const arm64_reloc_tlvp_load_pageoff12 = 9;
     /// r_length: log2 of the patched field size.
     const len_4 = 2;
     const len_8 = 3;
@@ -1006,10 +1077,14 @@ const macho = struct {
         .{ "__debug_info", "__DWARF" },
         .{ "__debug_line", "__DWARF" },
         .{ "__debug_ranges", "__DWARF" },
+        .{ "__thread_data", "__DATA" },
+        .{ "__thread_vars", "__DATA" },
     };
     fn flags(k: SectionKind) u32 {
         return switch (k) {
             .bss => s_zerofill,
+            .tdata => s_thread_local_regular,
+            .tvars => s_thread_local_variables,
             .text => s_regular | s_attr_pure_instructions | s_attr_some_instructions,
             // Read by the linker (into `__unwind_info`), not loaded.
             .compact_unwind, .debug_abbrev, .debug_info, .debug_line, .debug_ranges => s_regular | s_attr_debug,
@@ -1028,6 +1103,11 @@ const macho = struct {
             .a64_pageoff12 => .{ .type = arm64_reloc_pageoff12, .pcrel = false, .len = len_4 },
             .a64_got_page21 => .{ .type = arm64_reloc_got_load_page21, .pcrel = true, .len = len_4 },
             .a64_got_pageoff12 => .{ .type = arm64_reloc_got_load_pageoff12, .pcrel = false, .len = len_4 },
+            .x86_tlv_pcrel32 => .{ .type = x86_64_reloc_tlv, .pcrel = true, .len = len_4 },
+            .a64_tlvp_page21 => .{ .type = arm64_reloc_tlvp_load_page21, .pcrel = true, .len = len_4 },
+            .a64_tlvp_pageoff12 => .{ .type = arm64_reloc_tlvp_load_pageoff12, .pcrel = false, .len = len_4 },
+            // ELF only (`kindFits`).
+            .x86_tlsgd_pcrel32, .a64_tlsdesc_page21, .a64_tlsdesc_ld64_lo12, .a64_tlsdesc_add_lo12, .a64_tlsdesc_call => unreachable,
             .abs64 => .{ .type = if (arch == .x86_64) x86_64_reloc_unsigned else arm64_reloc_unsigned, .pcrel = false, .len = len_8 },
             .abs32 => .{ .type = if (arch == .x86_64) x86_64_reloc_unsigned else arm64_reloc_unsigned, .pcrel = false, .len = len_4 },
             // Not used for Mach-O (`writeMachO` refuses it).
@@ -1048,7 +1128,7 @@ fn writeMachO(m: *const Module, gpa: std.mem.Allocator, out: *std.ArrayList(u8))
         for (m.relocs[i].items) |r| switch (r.kind) {
             // Mach-O x86-64 PC-relative fields hold the addend relative to the end of the
             // field (ELF's -4 is implicit).
-            .x86_branch32, .x86_pcrel32, .x86_got_pcrel32 => std.mem.writeInt(i32, contents[i][r.at..][0..4], std.math.cast(i32, r.addend + 4) orelse return error.BadRelocation, .little),
+            .x86_branch32, .x86_pcrel32, .x86_got_pcrel32, .x86_tlv_pcrel32 => std.mem.writeInt(i32, contents[i][r.at..][0..4], std.math.cast(i32, r.addend + 4) orelse return error.BadRelocation, .little),
             .abs64 => std.mem.writeInt(i64, contents[i][r.at..][0..8], r.addend, .little),
             .abs32 => std.mem.writeInt(i32, contents[i][r.at..][0..4], std.math.cast(i32, r.addend) orelse return error.BadRelocation, .little),
             .pcrel32 => return error.UnsupportedRelocation,
