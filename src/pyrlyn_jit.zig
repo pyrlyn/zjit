@@ -64,6 +64,7 @@ test {
     _ = @import("core/jit_pool.zig");
     _ = @import("core/reg_classes.zig");
     _ = @import("fp_tests.zig");
+    _ = @import("code_size_tests.zig");
     _ = @import("core/ir.zig");
     _ = @import("core/object.zig");
     _ = @import("object_tests.zig");

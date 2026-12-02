@@ -539,9 +539,10 @@ fn lowerInto(backing: std.mem.Allocator, f0: *const ir.Func, b: anytype, opts: O
         .split = opts.split,
         .hints = an.hints,
         .clobbers = an.clobbers,
+        .weighted = true,
     };
     const fmask = opts.fp_allocatable & ~((@as(ra.RegMask, 1) << fs0) | (@as(ra.RegMask, 1) << fs1)) & 0xFFFF;
-    const fcfg: ra.Config = .{ .allocatable = fmask, .hints = an.fhints };
+    const fcfg: ra.Config = .{ .allocatable = fmask, .hints = an.fhints, .weighted = true };
     // Linear scan: both classes share one liveness walk over the IR.
     var res, var fres = if (opts.algo == .linear) both: {
         const r = try rc.allocateBoth(gpa, f, an.gtypes, types, rcfg, fcfg);
@@ -1516,9 +1517,10 @@ fn Lowering(comptime B: type) type {
             // Split ranges: save caller-saved registers live across this call.
             const saves = s.call_saves[s.call_start[s.ncall]..s.call_start[s.ncall + 1]];
             s.ncall += 1;
-            for (saves) |v| {
+            // The call's own result is not live across it: its register is redefined below.
+            for (saves) |v| if (v != c.dst) {
                 try b.emit(.movMR, .{ s.gslot(s.res.save_slot[v].?), gpOf(s.res.locs[v].reg) });
-            }
+            };
             // Stack arguments: pushed right to left, padded so rsp stays 16-aligned.
             const nreg = @min(c.args.len, cc.args.len);
             const nstack = c.args.len - nreg;
@@ -1546,14 +1548,14 @@ fn Lowering(comptime B: type) type {
             const pop: u32 = cc.shadow + pad + 8 * @as(u32, @intCast(nstack));
             if (pop != 0) try b.emit(.addRI, .{ .rsp, @intCast(pop) });
             var result: Gp = .rax;
-            for (saves) |v| {
+            for (saves) |v| if (v != c.dst) {
                 const r = gpOf(s.res.locs[v].reg);
                 if (r == .rax and result == .rax) {
                     try b.emit(.movRR, .{ s1, .rax });
                     result = s1;
                 }
                 try b.emit(.movRM, .{ r, s.gslot(s.res.save_slot[v].?) });
-            }
+            };
             try s.put(c.dst, result);
         }
 
@@ -2212,9 +2214,11 @@ test "compiler: differential vs interpreter on random programs" {
 }
 
 test "compiler: splitting and coalescing are exercised and execute correctly" {
-    // 8 values live through a loop with 2 registers: spilled values used several times per
-    // block get register segments; the copies in `done` coalesce under `.graph` (the
-    // loop-carried `v6 = copy v7` does not: hole-free intervals make them interfere).
+    // 8 values live through a loop with 1 register: spilled values used several times per
+    // block get register segments (with 2 registers the cost-based spill keeps the two
+    // hottest values in them for the whole loop and no register is left for a segment); the
+    // copies in `done` coalesce under `.graph` (the loop-carried `v6 = copy v7` does not:
+    // hole-free intervals make them interfere).
     const src =
         \\func k 2
         \\entry:
@@ -2247,7 +2251,7 @@ test "compiler: splitting and coalescing are exercised and execute correctly" {
     defer f.deinit();
     var cb = CodeBuffer.init(t.allocator);
     defer cb.deinit();
-    const st = try compile(t.allocator, &f, &cb, .{ .allocatable = bit(.rax) | bit(.rbx) });
+    const st = try compile(t.allocator, &f, &cb, .{ .allocatable = bit(.rax) });
     try t.expect(st.spills > 0 and st.segments > 0);
     var cb2 = CodeBuffer.init(t.allocator);
     defer cb2.deinit();
@@ -2257,6 +2261,7 @@ test "compiler: splitting and coalescing are exercised and execute correctly" {
     for ([_]i64{ 1, 2, 7 }) |n| {
         const args = [_]i64{ 1, n };
         const want = try ir.interpret(&f, &args, 1 << 16);
+        try t.expectEqual(want, try run(&f, .{ .allocatable = bit(.rax) }, &args));
         try t.expectEqual(want, try run(&f, .{ .allocatable = bit(.rax) | bit(.rbx) }, &args));
         try t.expectEqual(want, try run(&f, .{ .allocatable = bit(.rax) | bit(.rbx), .algo = .graph }, &args));
         try t.expectEqual(want, try run(&f, .{ .algo = .graph }, &args));
@@ -2289,4 +2294,23 @@ test "x64 compiler: bra/cbra without block parameters compile like br/cbr" {
     defer edges.deinit();
     _ = try compile(gpa, &f, &edges, .{});
     try std.testing.expectEqualSlices(u8, plain.code(), edges.code());
+}
+
+test "compiler: a call result that replaces its own argument is not saved around the call" {
+    // With rcx alone v1 lives in a caller-saved register across the calls that redefine it;
+    // the SSA form of the same chain has nothing live across a call at all. The frame still
+    // reserves the save slot; one save/restore pair around a call would add 8 bytes.
+    const reuse = "func f 1\ne:\n  v1 = call 0x1000 v0\n  v1 = call 0x1000 v1\n  v1 = call 0x1000 v1\n  v1 = call 0x1000 v1\n  v1 = add v1 v1\n  ret v1\n";
+    const ssa = "func f 1\ne:\n  v1 = call 0x1000 v0\n  v2 = call 0x1000 v1\n  v3 = call 0x1000 v2\n  v4 = call 0x1000 v3\n  v4 = add v4 v4\n  ret v4\n";
+    var len: [2]usize = undefined;
+    for ([_][]const u8{ reuse, ssa }, &len) |src, *n| {
+        var f = try ir.parse(t.allocator, src);
+        defer f.deinit();
+        var cb = CodeBuffer.init(t.allocator);
+        defer cb.deinit();
+        const st = try compile(t.allocator, &f, &cb, .{ .allocatable = bit(.rcx) });
+        try t.expectEqual(@as(u32, 0), st.spills);
+        n.* = cb.code().len;
+    }
+    try t.expect(len[0] < len[1] + 8);
 }

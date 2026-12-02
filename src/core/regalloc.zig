@@ -51,6 +51,16 @@
 //!    clobbered registers in every algorithm, and `verify` checks it. Both default to empty,
 //!    which leaves every result unchanged.
 //!
+//! 10. Spill costs (opt-in, `Config.weighted`, linear scan): every interval counts its
+//!    occurrences (`Interval.refs`), each of which is a load or a store once the value is
+//!    spilled. With no free register, the candidate (the current interval or an active one
+//!    whose register it may take) with the fewest occurrences per position of register time it
+//!    gives up is spilled, instead of the one with the furthest end; and a call-crossing
+//!    interval only takes a caller-saved register (`split_at_calls`) when its occurrences
+//!    outnumber the saves and restores around the calls it crosses. A free caller-saved
+//!    register is taken before a callee-saved one (both algorithms): it needs no save in the
+//!    prolog.
+//!
 //! Not yet: lifetime holes, splitting of register-allocated intervals, spill weights by loop
 //! depth.
 const std = @import("std");
@@ -141,6 +151,10 @@ pub const Config = struct {
     hints: []const Hint = &.{},
     /// Optional registers clobbered by non-call instructions, sorted by `pos` (step 9).
     clobbers: []const Clobber = &.{},
+    /// Allocate by cost (step 10): spill by occurrences instead of by furthest end and keep a
+    /// call-crossing value in a caller-saved register only when that is cheaper than spilling
+    /// it (`.linear`); take a free caller-saved register before a callee-saved one.
+    weighted: bool = false,
 };
 
 /// No register (`Hint.reg`).
@@ -167,7 +181,8 @@ pub const Loc = union(enum) {
     stack: u32,
 };
 
-pub const Interval = struct { vreg: VReg, start: u32, end: u32 };
+/// `refs`: occurrences of the vreg (uses and defs), the cost of spilling it (step 10).
+pub const Interval = struct { vreg: VReg, start: u32, end: u32, refs: u32 = 0 };
 
 pub const Result = struct {
     locs: []Loc,
@@ -314,6 +329,7 @@ fn liveOutIntervals(gpa: std.mem.Allocator, f: anytype, comptime with_intervals:
             if (with_intervals) {
                 c.iv[u].start = @min(c.iv[u].start, 2 * (if (exposed) c.first else c.pos));
                 c.iv[u].end = 2 * c.pos;
+                c.iv[u].refs += 1;
             }
         }
         pub inline fn def(c: *@This(), d: VReg) Error!void {
@@ -322,6 +338,7 @@ fn liveOutIntervals(gpa: std.mem.Allocator, f: anytype, comptime with_intervals:
             if (with_intervals) {
                 c.iv[d].start = @min(c.iv[d].start, 2 * c.pos + 1);
                 c.iv[d].end = 2 * c.pos + 1;
+                c.iv[d].refs += 1;
             }
         }
         pub inline fn next(c: *@This()) void {
@@ -460,6 +477,21 @@ fn crossesCall(call_pos: []const u32, iv: Interval) bool {
     return i < call_pos.len and iv.end > 2 * call_pos[i] + 1;
 }
 
+/// Calls crossed by `iv` (`call_pos` ascending): each costs a save and a restore when `iv`
+/// lives in a caller-saved register.
+fn callsCrossed(call_pos: []const u32, iv: Interval) usize {
+    const P = struct {
+        fn before(start: u32, c: u32) bool {
+            return 2 * c < start;
+        }
+        fn inside(end: u32, c: u32) bool {
+            return 2 * c + 1 < end;
+        }
+    };
+    const lo = std.sort.partitionPoint(u32, call_pos, iv.start, P.before);
+    return std.sort.partitionPoint(u32, call_pos[lo..], iv.end, P.inside);
+}
+
 fn overlaps(a: Interval, b: Interval) bool {
     return a.start <= b.end and b.start <= a.end;
 }
@@ -528,7 +560,10 @@ fn pickReg(cfg: Config, locs: []const Loc, v: VReg, mask: RegMask) u8 {
         if (h.reg != no_reg and mask & (@as(RegMask, 1) << @intCast(h.reg)) != 0) return h.reg;
         if (h.vreg != v and h.vreg < locs.len and locs[h.vreg] == .reg and mask & (@as(RegMask, 1) << @intCast(locs[h.vreg].reg)) != 0) return locs[h.vreg].reg;
     }
-    return @intCast(@ctz(mask));
+    // A caller-saved register costs no save in the prolog, and taking it first leaves the
+    // callee-saved ones to the values that cross calls.
+    const free = mask & ~cfg.callee_saved;
+    return @intCast(@ctz(if (cfg.weighted and free != 0) free else mask));
 }
 
 pub fn allocate(gpa: std.mem.Allocator, f: Func, cfg: Config) Error!Result {
@@ -1125,7 +1160,10 @@ fn linearScan(gpa: std.mem.Allocator, n: u32, fixed: []const ?u8, cfg: Config, i
             mask &= ~(@as(RegMask, 1) << @intCast(r));
         };
 
-        if (crosses and (mask & cfg.callee_saved != 0 or !cfg.split_at_calls)) mask &= cfg.callee_saved;
+        // A caller-saved register costs a save and a restore at every call crossed; on the
+        // stack the value costs one access per occurrence.
+        const caller_ok = !crosses or (cfg.split_at_calls and (!cfg.weighted or cur.refs > 2 * callsCrossed(calls, cur)));
+        if (crosses and (mask & cfg.callee_saved != 0 or !caller_ok)) mask &= cfg.callee_saved;
         if (mask != 0) {
             // Not inline: pickReg reads `locs`, and the result location may already carry the
             // `.reg` tag (Zig's x86_64 backend writes it first).
@@ -1136,22 +1174,33 @@ fn linearScan(gpa: std.mem.Allocator, n: u32, fixed: []const ?u8, cfg: Config, i
         }
         // Spill: the active interval with the furthest end if it ends after `cur` and its
         // register is usable by `cur`; otherwise spill `cur`.
+        // Weighted (step 10): the candidate with the fewest occurrences per position of
+        // register time it frees (from `cur.start` to its end; `cur` frees its whole length).
         var victim: ?usize = null;
+        var best_refs: u64 = cur.refs;
+        var best_len: u64 = cur.end - cur.start + 1;
         var i = active.items.len;
         while (i > 0) {
             i -= 1;
             const a = active.items[i];
-            if (a.end <= cur.end) break;
+            if (!cfg.weighted and a.end <= cur.end) break;
             const r = locs[a.vreg].reg;
             const bit = @as(RegMask, 1) << @intCast(r);
             var ok = cfg.allocatable & ~clobbered & bit != 0;
-            if (crosses and !cfg.split_at_calls and cfg.callee_saved & bit == 0) ok = false;
+            if (!caller_ok and cfg.callee_saved & bit == 0) ok = false;
             for (fixed_iv.items, fixed_reg.items) |fi, fr| if (fr == r and overlaps(fi, cur)) {
                 ok = false;
             };
-            if (ok) {
+            if (!ok) continue;
+            if (!cfg.weighted) {
                 victim = i;
                 break;
+            }
+            const len: u64 = a.end - cur.start + 1;
+            if (@as(u64, a.refs) * best_len < best_refs * len) {
+                victim = i;
+                best_refs = a.refs;
+                best_len = len;
             }
         }
         const spilled: Interval = if (victim) |vi| blk: {
@@ -1725,4 +1774,92 @@ test "regalloc: clobbers are avoided by intervals and segments living across the
     var r = try allocate(t.allocator, f, cfg);
     defer r.deinit(t.allocator);
     try t.expect(!verify(f, .{ .allocatable = 0b111, .clobbers = &clobbers }, r));
+}
+
+test "regalloc: weighted spilling keeps the most used value in the register" {
+    // v0 is used by almost every instruction and outlives v1, which is used once.
+    const blocks = [_]Block{.{ .insts = &.{
+        .{ .defs = &.{0} },
+        .{ .defs = &.{1} },
+        .{ .uses = &.{0} },
+        .{ .uses = &.{0} },
+        .{ .uses = &.{0} },
+        .{ .uses = &.{0} },
+        .{ .uses = &.{0} },
+        .{ .uses = &.{1} },
+        .{ .uses = &.{0} },
+    } }};
+    const f: Func = .{ .blocks = &blocks, .num_vregs = 2 };
+    // Furthest end first: the hot v0 goes to the stack (7 slot accesses).
+    const plain: Config = .{ .allocatable = 0b1 };
+    var r0 = try allocate(t.allocator, f, plain);
+    defer r0.deinit(t.allocator);
+    try t.expect(verify(f, plain, r0));
+    try t.expect(r0.locs[0] == .stack and r0.locs[1] == .reg);
+    // By cost: v1 goes instead (2 slot accesses).
+    const weighted: Config = .{ .allocatable = 0b1, .weighted = true };
+    var r1 = try allocate(t.allocator, f, weighted);
+    defer r1.deinit(t.allocator);
+    try t.expect(verify(f, weighted, r1));
+    try t.expect(r1.locs[0] == .reg and r1.locs[1] == .stack);
+    for (r1.intervals) |iv| try t.expectEqual(@as(u32, if (iv.vreg == 0) 7 else 2), iv.refs);
+}
+
+test "regalloc: weighted call splitting saves a value around calls only when it is used enough" {
+    // One caller-saved register. v0 crosses three calls for a single use; v1 crosses one call
+    // and is used four times.
+    const blocks = [_]Block{.{ .insts = &.{
+        .{ .defs = &.{0} },
+        .{ .is_call = true },
+        .{ .is_call = true },
+        .{ .is_call = true },
+        .{ .uses = &.{0} },
+        .{ .defs = &.{1} },
+        .{ .uses = &.{1} },
+        .{ .uses = &.{1} },
+        .{ .is_call = true },
+        .{ .uses = &.{1} },
+        .{ .uses = &.{1} },
+    } }};
+    const f: Func = .{ .blocks = &blocks, .num_vregs = 2 };
+    try t.expectEqual(@as(usize, 3), callsCrossed(&.{ 1, 2, 3, 8 }, .{ .vreg = 0, .start = 1, .end = 8 }));
+    try t.expectEqual(@as(usize, 1), callsCrossed(&.{ 1, 2, 3, 8 }, .{ .vreg = 1, .start = 11, .end = 20 }));
+    // Without costs both are saved and restored around every call they cross.
+    const plain: Config = .{ .allocatable = 0b1, .split_at_calls = true };
+    var r0 = try allocate(t.allocator, f, plain);
+    defer r0.deinit(t.allocator);
+    try t.expect(verify(f, plain, r0));
+    try t.expect(r0.locs[0] == .reg and r0.save_slot[0] != null);
+    try t.expect(r0.locs[1] == .reg and r0.save_slot[1] != null);
+    // By cost: 2 occurrences against 6 saves and restores, so v0 lives in its slot.
+    const weighted: Config = .{ .allocatable = 0b1, .split_at_calls = true, .weighted = true };
+    var r1 = try allocate(t.allocator, f, weighted);
+    defer r1.deinit(t.allocator);
+    try t.expect(verify(f, weighted, r1));
+    try t.expect(r1.locs[0] == .stack and r1.save_slot[0] == null);
+    try t.expect(r1.locs[1] == .reg and r1.save_slot[1] != null);
+}
+
+test "regalloc: weighted allocation takes a caller-saved register first" {
+    // Register 0 is callee-saved: v0 does not cross the call and leaves it to v1, which does.
+    const blocks = [_]Block{.{ .insts = &.{
+        .{ .defs = &.{0} },
+        .{ .uses = &.{0}, .defs = &.{1} },
+        .{ .is_call = true },
+        .{ .uses = &.{1} },
+    } }};
+    const f: Func = .{ .blocks = &blocks, .num_vregs = 2 };
+    for ([_]Algo{ .linear, .graph }) |algo| {
+        const cfg: Config = .{ .allocatable = 0b11, .callee_saved = 0b01, .algo = algo, .weighted = true };
+        var r = try allocate(t.allocator, f, cfg);
+        defer r.deinit(t.allocator);
+        try t.expect(verify(f, cfg, r));
+        try t.expectEqual(Loc{ .reg = 1 }, r.locs[0]);
+        try t.expectEqual(Loc{ .reg = 0 }, r.locs[1]);
+        var plain = cfg;
+        plain.weighted = false;
+        var r0 = try allocate(t.allocator, f, plain);
+        defer r0.deinit(t.allocator);
+        try t.expectEqual(Loc{ .reg = 0 }, r0.locs[0]);
+    }
 }

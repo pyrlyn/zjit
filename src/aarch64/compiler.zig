@@ -1529,14 +1529,14 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
         const src: Source(null) = .{ .blocks = blocks, .num_vregs = nv, .fixed = fixed, .an = &an };
         var live = try ra.Live.init(gpa, src);
         defer live.deinit(gpa);
-        const gcfg: ra.Config = .{ .allocatable = gmask, .callee_saved = callee_saved & gmask };
+        const gcfg: ra.Config = .{ .allocatable = gmask, .callee_saved = callee_saved & gmask, .weighted = true };
         res = try ra.allocateLive(gpa, src, &live, gcfg, Members{ .types = types, .needs = null });
         errdefer res.deinit(gpa);
         if (std.debug.runtime_safety) std.debug.assert(ra.verifySource(src, gcfg, res));
         if (has_fp) {
             var fmask = opts.fp_allocatable & fp_allocatable;
             if (an.vminmax) fmask &= ~(@as(ra.RegMask, 1) << fs2);
-            const fcfg: ra.Config = .{ .allocatable = fmask };
+            const fcfg: ra.Config = .{ .allocatable = fmask, .weighted = true };
             // The walk reported the FP operands of every op. An op that defines an unneeded
             // vreg is emitted as nothing and must not extend the lifetime of its operands:
             // such a function (dead code) gets a walk of its own for the FP class.

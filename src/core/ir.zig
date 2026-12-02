@@ -156,7 +156,34 @@ pub const Loc = struct { block: u32, op: u32, file: u32, line: u32, column: u32 
 pub const no_block = std.math.maxInt(u32);
 /// "No vreg" in `call.dst2`: a single result.
 pub const no_vreg = std.math.maxInt(VReg);
-pub const CondCode = enum { eq, ne, lt, le, gt, ge, ult, ule, ugt, uge };
+pub const CondCode = enum {
+    eq,
+    ne,
+    lt,
+    le,
+    gt,
+    ge,
+    ult,
+    ule,
+    ugt,
+    uge,
+
+    /// The condition that holds exactly when `cc` does not.
+    pub fn invert(cc: CondCode) CondCode {
+        return switch (cc) {
+            .eq => .ne,
+            .ne => .eq,
+            .lt => .ge,
+            .ge => .lt,
+            .le => .gt,
+            .gt => .le,
+            .ult => .uge,
+            .uge => .ult,
+            .ule => .ugt,
+            .ugt => .ule,
+        };
+    }
+};
 
 pub const Op = union(enum) {
     @"const": struct { dst: VReg, imm: i64 },
