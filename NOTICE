@@ -1,4 +1,5 @@
-pyrlyn-jit
+zjit
+Copyright 2026 pyrlyn
 
 This product includes data derived from the LLVM Project
 (https://github.com/llvm/llvm-project, tag llvmorg-23.1.4), licensed under the
@@ -16,5 +17,5 @@ See https://llvm.org/LICENSE.txt.
   src/a64_table_tests.zig,  expected AArch64 encodings checked with llvm-mc.
   src/testdata/a64_table_cases.txt
 
-The generator (tools/) is pyrlyn-jit code. LLVM itself is not part of the build or of the
+The generator (tools/) is zjit code. LLVM itself is not part of the build or of the
 distributed library; the generated tables are committed.

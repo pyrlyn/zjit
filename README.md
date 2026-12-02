@@ -70,9 +70,6 @@ Full build options, install, pkg-config, CMake and CPM: [docs/BUILDING.md](docs/
 
 ## License
 
-You can use this project under **either** of the following licenses, at your choice:
+Apache License 2.0 — see [LICENSE](LICENSE).
 
-1. [GNU GPLv3](LICENSE): free for open source applications on any platform, including embedded systems.
-2. [Commercial license](PRICING.md): for proprietary applications, including embedded systems.
-
-These licenses cover pyrlyn-jit's own code only. AsmJit is used for tests and is not part of the pyrlyn-jit distribution; see [third_party/THIRD_PARTY.txt](third_party/THIRD_PARTY.txt).
+This license covers zjit's own code only. AsmJit is used for tests and is not part of the zjit distribution; see [third_party/THIRD_PARTY.txt](third_party/THIRD_PARTY.txt).
