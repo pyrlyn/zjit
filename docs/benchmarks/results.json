@@ -1,0 +1,216 @@
+{
+  "commit": "e47aa89",
+  "asmjit_commit": "0464e1c",
+  "date": "2026-12-02",
+  "runs": 9,
+  "iters": 5000,
+  "machine": {
+    "kernel": "7.0.0-28-generic",
+    "arch": "aarch64",
+    "cpus": 2,
+    "zig": "0.17.0",
+    "cxx": "c++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+    "cmake": "cmake version 4.2.3"
+  },
+  "output_identical": {
+    "straight": true,
+    "calls": true,
+    "loops": true,
+    "mem": true,
+    "avx": true,
+    "avx512": true
+  },
+  "build_seconds": {
+    "asmjit": 9.03,
+    "zjit": 37.39,
+    "asmjit_all": [
+      8.93,
+      9.03,
+      9.04
+    ],
+    "zjit_all": [
+      38.52,
+      37.2,
+      37.39
+    ]
+  },
+  "results": {
+    "asmjit": {
+      "scenarios": {
+        "straight": {
+          "instrs": 1569,
+          "bytes": 6834,
+          "median_ns_per_instr": 7.32,
+          "min_ns_per_instr": 6.69,
+          "minstr_per_s": 136.6,
+          "p50_us_per_function": 11.084,
+          "p99_us_per_function": 14.959
+        },
+        "calls": {
+          "instrs": 1282,
+          "bytes": 3330,
+          "median_ns_per_instr": 8.5,
+          "min_ns_per_instr": 7.64,
+          "minstr_per_s": 117.6,
+          "p50_us_per_function": 10.417,
+          "p99_us_per_function": 14.5
+        },
+        "loops": {
+          "instrs": 1281,
+          "bytes": 4865,
+          "median_ns_per_instr": 10.5,
+          "min_ns_per_instr": 9.47,
+          "minstr_per_s": 95.2,
+          "p50_us_per_function": 12.917,
+          "p99_us_per_function": 18.583
+        },
+        "mem": {
+          "instrs": 1537,
+          "bytes": 10112,
+          "median_ns_per_instr": 8.43,
+          "min_ns_per_instr": 7.83,
+          "minstr_per_s": 118.6,
+          "p50_us_per_function": 12.666,
+          "p99_us_per_function": 16.375
+        },
+        "avx": {
+          "instrs": 1537,
+          "bytes": 9447,
+          "median_ns_per_instr": 8.26,
+          "min_ns_per_instr": 7.62,
+          "minstr_per_s": 121.1,
+          "p50_us_per_function": 12.375,
+          "p99_us_per_function": 16.25
+        },
+        "avx512": {
+          "instrs": 1537,
+          "bytes": 11007,
+          "median_ns_per_instr": 8.86,
+          "min_ns_per_instr": 8.27,
+          "minstr_per_s": 112.9,
+          "p50_us_per_function": 13.333,
+          "p99_us_per_function": 17.208
+        }
+      },
+      "peak_rss_mib": 3.67
+    },
+    "zjit": {
+      "scenarios": {
+        "straight": {
+          "instrs": 1569,
+          "bytes": 6834,
+          "median_ns_per_instr": 1.75,
+          "min_ns_per_instr": 1.59,
+          "minstr_per_s": 571.4,
+          "p50_us_per_function": 2.667,
+          "p99_us_per_function": 3.541
+        },
+        "calls": {
+          "instrs": 1282,
+          "bytes": 3330,
+          "median_ns_per_instr": 1.67,
+          "min_ns_per_instr": 1.2,
+          "minstr_per_s": 598.8,
+          "p50_us_per_function": 2.042,
+          "p99_us_per_function": 2.75
+        },
+        "loops": {
+          "instrs": 1281,
+          "bytes": 4865,
+          "median_ns_per_instr": 1.91,
+          "min_ns_per_instr": 1.5,
+          "minstr_per_s": 523.6,
+          "p50_us_per_function": 2.333,
+          "p99_us_per_function": 3.166
+        },
+        "mem": {
+          "instrs": 1537,
+          "bytes": 10112,
+          "median_ns_per_instr": 1.21,
+          "min_ns_per_instr": 0.92,
+          "minstr_per_s": 826.4,
+          "p50_us_per_function": 1.875,
+          "p99_us_per_function": 2.459
+        },
+        "avx": {
+          "instrs": 1537,
+          "bytes": 9447,
+          "median_ns_per_instr": 3.72,
+          "min_ns_per_instr": 3.42,
+          "minstr_per_s": 268.8,
+          "p50_us_per_function": 5.542,
+          "p99_us_per_function": 7.125
+        },
+        "avx512": {
+          "instrs": 1537,
+          "bytes": 11007,
+          "median_ns_per_instr": 4.14,
+          "min_ns_per_instr": 3.71,
+          "minstr_per_s": 241.5,
+          "p50_us_per_function": 6.125,
+          "p99_us_per_function": 8.0
+        }
+      },
+      "peak_rss_mib": 1.78
+    },
+    "zjit_validate": {
+      "scenarios": {
+        "straight": {
+          "instrs": 1569,
+          "bytes": 6834,
+          "median_ns_per_instr": 2.74,
+          "min_ns_per_instr": 2.44,
+          "minstr_per_s": 365.0,
+          "p50_us_per_function": 4.125,
+          "p99_us_per_function": 5.417
+        },
+        "calls": {
+          "instrs": 1282,
+          "bytes": 3330,
+          "median_ns_per_instr": 2.02,
+          "min_ns_per_instr": 1.66,
+          "minstr_per_s": 495.0,
+          "p50_us_per_function": 2.542,
+          "p99_us_per_function": 3.416
+        },
+        "loops": {
+          "instrs": 1281,
+          "bytes": 4865,
+          "median_ns_per_instr": 2.9,
+          "min_ns_per_instr": 2.63,
+          "minstr_per_s": 344.8,
+          "p50_us_per_function": 3.625,
+          "p99_us_per_function": 4.667
+        },
+        "mem": {
+          "instrs": 1537,
+          "bytes": 10112,
+          "median_ns_per_instr": 1.41,
+          "min_ns_per_instr": 1.27,
+          "minstr_per_s": 709.2,
+          "p50_us_per_function": 2.083,
+          "p99_us_per_function": 2.75
+        },
+        "avx": {
+          "instrs": 1537,
+          "bytes": 9447,
+          "median_ns_per_instr": 3.9,
+          "min_ns_per_instr": 3.55,
+          "minstr_per_s": 256.4,
+          "p50_us_per_function": 5.75,
+          "p99_us_per_function": 7.417
+        },
+        "avx512": {
+          "instrs": 1537,
+          "bytes": 11007,
+          "median_ns_per_instr": 4.14,
+          "min_ns_per_instr": 3.74,
+          "minstr_per_s": 241.5,
+          "p50_us_per_function": 6.167,
+          "p99_us_per_function": 8.041
+        }
+      },
+      "peak_rss_mib": 1.79
+    }
+  }
+}
