@@ -37,6 +37,11 @@ a.movRM(.rax, pjit.x86_64.ptrIdx(.rdi, .rsp, .x1, 0)) catch |e| {
 };
 ```
 
+Further checks are optional: matching each emitted instruction against the generated ISA forms
+(`error.EncodingMismatch`), CPU-feature allow/deny lists and `cpu_check = .target/.host`, and the
+always-on `finalize` and label checks. They are described in [LIMITATIONS.md](LIMITATIONS.md#isa-database-validation-cpu-features-finalize-and-label-checks)
+and [ARCHITECTURE.md](ARCHITECTURE.md#isa-database-validation-and-always-on-checks).
+
 ## Hooks
 A hook type is a struct with optional methods. They are called directly (inlined), not
 through function pointers.

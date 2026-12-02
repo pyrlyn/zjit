@@ -1,7 +1,7 @@
 # Float lowering in the Compilers
 
-Roadmap §2 ("lower float/vector IR"): scalar float IR (`src/core/ir.zig`) compiled by the
-register-allocating Compilers.
+Scalar float IR and 128-bit vector IR (`src/core/ir.zig`) compiled by the register-allocating
+Compilers (roadmap §2).
 
 ## Status
 
@@ -10,10 +10,12 @@ register-allocating Compilers.
 | `f32`: `fconst`, `add/sub/mul/div/min/max`, `fcmp`, `load/store.f32`, `copy` | yes | yes | rejected | rejected |
 | `f64`: same ops (`addsd`.., `ldr/str d`) | yes | yes | rejected | rejected |
 | `cvt`: `fpext` f32->f64, `fptrunc` f64->f32, i64 <-> f32/f64 | yes | yes | rejected | rejected |
-| vectors (`v4i32`, `v2i64`, `v4f32`, `v2f64`), `splat`, `extract` | rejected | rejected | rejected | rejected |
+| vectors (`v4i32`, `v2i64`, `v4f32`, `v2f64`), `splat`, `extract`, vector `load`/`store` and arithmetic | yes | yes | rejected | rejected |
 
 Rejected IR returns `error.UnsupportedType` (`PJIT_ERR_UNSUPPORTED` through the C API); it
-is never miscompiled. The supported set is `reg_classes.support`.
+is never miscompiled. The supported set is `reg_classes.support`; the x86-64 and AArch64 Compilers
+enable `vectors` themselves. The x86-64 Compiler with the Win64 convention takes untyped
+signatures only (see [LIMITATIONS.md](LIMITATIONS.md)).
 
 ## Design
 
@@ -34,6 +36,11 @@ is never miscompiled. The supported set is `reg_classes.support`.
 - **AArch64**: scalar FP instructions (`fadd`, `fcmp`, `fcsel`, `fmov`, `ldr/str s|d`, ...),
   encodings checked against LLVM in a test. v0..7 and v16..29 allocatable (v8..15 are
   callee-saved in AAPCS64 and unused), v30/v31 scratch.
+- **Vectors**: 128-bit values share the FP register class. x86-64 uses xmm registers with 16-byte
+  FP spill slots and SSE2 (`pmulld` only when SSE4.1 is allowed by `-Dx86-features` and present on
+  the host; otherwise `pmuludq`/`pshufd` for v4i32 `mul` and scalar `imul` per lane for v2i64).
+  AArch64 uses NEON on the q registers; v29 is an extra scratch in functions with a vector
+  `min`/`max`. The loop vectorizer in [OPTIMIZER.md](OPTIMIZER.md) produces this IR.
 - **Semantics** (same as the interpreter): `min`/`max` return the second operand when
   unordered or equal (x86 `minss`; AArch64 lowers to `fcmp` + `fcsel`, not `fmin`); `fcmp` is
   ordered (false on NaN) except `ne`.
@@ -52,6 +59,6 @@ is never miscompiled. The supported set is `reg_classes.support`.
 - loops and branches on `fcmp`, float values live across a call that clobbers FP registers,
   checked against the same loop in Zig;
 - memory displacements (negative, 4-byte, large);
-- unsupported float IR is rejected;
+- IR the Compiler does not lower (floats and vectors on x86 and RV64) is rejected;
 - random-program differential fuzz (300 programs per type);
 - both compilers lower float IR on any host (bytes only); AArch64 encodings vs LLVM.

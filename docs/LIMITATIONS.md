@@ -1,9 +1,22 @@
 # Limitations
 
-- Small instruction subset; 64-bit operands only on x86-64; no SSE/AVX/NEON.
-- No Builder/Compiler, no register allocator, no formatter.
-- Validation covers what the typed API cannot express (see table); it does not check CPU
-  features or calling conventions.
+This page lists what is not covered. What exists is in [ROADMAP.md](ROADMAP.md) ("Current state") and
+[ARCHITECTURE.md](ARCHITECTURE.md) ("Instruction coverage").
+
+- The hand-written x86-64 emitters use 64-bit operands only; other operand sizes, SSE/AVX/AVX-512
+  and the rest of the GP set go through `inst` and `vinst` (below). The hand-written AArch64
+  emitters are a subset; the rest of AArch64 (base, NEON, SVE) is only reachable through the C
+  ABI (`pjit_a64_emit`).
+- Builder, Compiler and register allocator exist (x86-64, AArch64, x86, RV64). The Compilers
+  reject IR they cannot lower with `error.UnsupportedType`: x86 (32-bit) and RV64 take integer IR
+  only, vectors need x86-64 or AArch64 ([FLOAT_LOWERING.md](FLOAT_LOWERING.md)). There is no
+  disassembling formatter; `Logger`, `LogHooks` and the Builder formatter print what was emitted.
+- The x86-64 Compiler with the Win64 convention takes untyped (all `i64`) signatures only: typed
+  signatures, typed calls, float or pair results return `error.UnsupportedType`.
+- Execution tests: x86 (32-bit) code runs only as an x86-linux process (`zig build test-x86-32`)
+  and RV64 code under qemu-user (`zig build test-riscv64 -fqemu`); other hosts check bytes.
+- Validation covers what the typed API cannot express (see table). CPU-feature checks are opt-in
+  (`cpu_check`, below); calling conventions are not checked.
 - Hooks do not see raw bytes written with `CodeBuffer.emitBytes`, and `finalize` patches
   forward branches after `post` ran, so `ev.bytes` of a forward branch shows a zero displacement.
 - JIT code: one section; no relocations or base address (absolute calls go through `mov r11, imm; call r11`).
@@ -12,7 +25,9 @@
 - `JitRuntime` owns one 16 KiB-granule mapping per live function. Up to eight released
   single-page mappings (128 KiB) are cached process-wide per linked runtime; larger mappings
   and releases under cache contention are unmapped. `trimCache()` releases idle pages.
-  This is bounded mapping reuse, not suballocation of several functions on one page.
+  This is bounded mapping reuse, not suballocation of several functions on one page; `JitPool`
+  (`core/jit_pool.zig`, C: `pjit_pool_*`) packs functions into shared 256 KiB chunks, is not
+  thread-safe and does not reuse holes inside a chunk.
 
 ## ISA-database validation, CPU features, finalize and label checks
 
@@ -53,15 +68,27 @@ try a.inst(.lea, .{ gp.r64(.rcx), gp.rip(-7, .none) });
 - An AsmJit DB bug is overridden: `shrd r/m, r, imm8` has a spurious 66 prefix.
 - Differential fuzzing: `python3 scripts/fuzz_gp.py [cases=5000] [seed] [--target=x86_64-macos]` builds random forms (all registers, SIB/no-base/RIP memory, edge immediates), gets the bytes from LLVM, writes them to `src/gp_fuzz.zig`, runs `zig build test -Dgp-fuzz=true` and restores the placeholder. It found and fixed: `push 128..255` (6A sign-extends), `xchg eax, eax` (90 is `nop`, no zero-extension), and the 16-bit imm8 tie-break. Accepted, semantically identical deviations: `and r64, u32` drops REX.W (AsmJit), `xchg rax, rax` = `90`, `int 3` = `CD 03` (use `int3()` for `CC`).
 
-## SIMD (SSE..AVX2, NEON basics)
+## SIMD
+
+Full vector coverage is generated. x86-64: `Assembler.vinst(.vaddps, .{ vec.zmm(1), vec.zmm(2), vec.mem(...) }, .{ .k = 1 })`
+(`x86_64/vec.zig`: SSE to SSE4.2, AVX/AVX2/FMA/F16C, AVX-512 with opmasks, broadcast, `{er}`/`{sae}`
+and VSIB, AVX10.2, MMX, x87, AMX; legacy, VEX, XOP and EVEX encodings); `vinst` goes through
+hooks, validation and CPU-feature checks like `inst`. The same method exists on `pjit.x86`
+(32-bit). AArch64: the generated table (`aarch64/a64.zig`, NEON and SVE operands) is reachable
+from the C ABI (`pjit_a64_emit`, by mnemonic) but is not exported as a Zig API. Both tables are
+checked against LLVM (`src/vec_table_tests.zig`, `src/a64_table_tests.zig`, `src/avx512_tests.zig`,
+`src/a64_sve_tests.zig`).
+
+The two hand-written layers below (`x86_64/simd.zig`, `aarch64/neon.zig`) are small, use the raw
+`CodeBuffer` and are only exercised by the tests; they are not exported from the module.
 
 x86-64, `x86_64/simd.zig`: `sse(&cb, ops.paddd, xmm(0), r(xmm(9)))` (legacy SSE..SSE4.1) and `vex(&cb, ops.paddd, ymm(0), ymm(1), m(ptr(.rdi, 0)))` (AVX/AVX2/FMA, `ymm` = VEX.L 256). Ops: moves (`movups/movaps/movdqu/movdqa`, `_st` = store), float add/sub/mul/div/min/max/sqrt/and/xor, scalar `addss/addsd/mulsd`, integer `padd*`, `psubd`, `pmullw`, `pmulld`, `pminsd`, `pand/por/pxor`, `pcmpeqd`, `pshufb`, `vfmadd231ps/pd`, `vpbroadcastd`, `vzeroupper`. Commutative VEX ops swap sources to use the 2-byte C5 prefix like LLVM.
 
 AArch64, `aarch64/neon.zig`: `add/sub/mul` (16b/8h/4s/2d), `fadd/fsub/fmul/fmla` (4s/2d), `and/orr/eor/mov`, `ldr/str q`, `dup v.4s, w`, `umov w, v.s[i]`.
 
-- Enable: import and call; nothing is compiled in unless used. `simd.feature(op, is_vex, wide)` names the CPU feature; check it against `cpu.host()` before running (the encoders do not check).
+- `simd.feature(op, is_vex, wide)` names the CPU feature; the encoders do not check it.
 - Test: `src/simd_tests.zig` (generated by `python3 scripts/gen_simd_tests.py`): 817 x86 + 22 NEON cases, byte-exact vs LLVM. Execution tests in `src/tests.zig`: SSE2 always on x86-64, AVX2 only if the host has it (skipped under Rosetta 2, which has no AVX), NEON on arm64.
-- Limitations: no EVEX/AVX-512, no shuffles/blends/converts/inserts yet, no SIMD through the `Assembler`/hooks/validation path (raw `CodeBuffer` emitters), no RIP-relative vector memory.
+- Limitations (of these hand-written layers only; use `vinst` for the rest): no EVEX/AVX-512, shuffles, blends, converts or inserts, and no hooks or validation (raw `CodeBuffer` emitters).
 
 ## Logger (text listing)
 
@@ -82,10 +109,10 @@ AArch64, `aarch64/neon.zig`: `add/sub/mul` (16b/8h/4s/2d), `fadd/fsub/fmul/fmla`
 
 `jit_runtime.addDual(&cb)` (or `allocDual(size)`) maps one physical region twice: `f.rw` is read/write and never executable, `f.rx` is read/execute and never writable. Call `f.ptr(F)` to run, `f.write(offset, bytes)` to patch (icache flushed on AArch64), `f.release()` to unmap. No per-thread W^X toggling.
 
-- macOS: anonymous RW mapping + `mach_vm_remap` (shared alias) + `mprotect` RX. Linux: `memfd_create` + two `MAP_SHARED` mappings. Other OSes: compile error; use `add` (single mapping, default, unchanged).
+- macOS: anonymous RW mapping + `mach_vm_remap` (shared alias) + `mprotect` RX. Linux: `memfd_create` + two `MAP_SHARED` mappings. Other OSes, including Windows: compile error; use `add` (single mapping, default, unchanged).
 - Opt-in: `add` stays the default; nothing changes unless you call `addDual`.
 - Test: `jit_runtime: dual mapping ...` in `src/tests.zig` runs code, patches through `rw`, checks the trap-filled tail.
-- Limitations: no pooled allocator (one mapping per function, 16 KiB granule). Under Rosetta 2 patches through the alias are not observed (translation cache), so the test skips the patch check there (`underRosetta()`). Hardened-runtime apps without `com.apple.security.cs.allow-unsigned-executable-memory` may get `ProtectFailed`; use `add` (MAP_JIT) then. Linux is compile-checked only from the Mac.
+- Limitations: one mapping per function (16 KiB granule); for many functions in shared chunks use `JitPool` ([ARCHITECTURE.md](ARCHITECTURE.md)). Under Rosetta 2 patches through the alias are not observed (translation cache), so the test skips the patch check there (`underRosetta()`). Hardened-runtime apps without `com.apple.security.cs.allow-unsigned-executable-memory` may get `ProtectFailed`; use `add` (MAP_JIT) then. Linux is compile-checked only from the Mac.
 
 ## Sticky errors and error handler
 
