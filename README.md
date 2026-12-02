@@ -6,7 +6,7 @@ zjit is a machine code generator for Zig 0.17, in the spirit of AsmJit: assemble
 
 | Layer | What it does | Zig API (`@import("pyrlyn_jit")`) | Code |
 |---|---|---|---|
-| Assemblers | Typed emitters that encode one instruction directly into a `CodeBuffer`: x86-64, AArch64, x86 (32-bit), RISC-V (RV64, RV32). Table-driven `inst`/`vinst`/`a64.emit` paths cover the generated instruction tables (GP, SSE to AVX-512 and AVX10, NEON, SVE). | `x86_64`, `aarch64`, `x86`, `riscv` | `src/x86_64/`, `src/aarch64/`, `src/x86/`, `src/riscv/` |
+| Assemblers | Typed emitters that encode one instruction directly into a `CodeBuffer`: x86-64, AArch64, x86 (32-bit), RISC-V (RV64, RV32). `inst` and `vinst` cover the instruction tables generated from LLVM (GP, SSE to AVX-512, AVX10); the AArch64 table (base, NEON, SVE) is reachable through the C ABI (`pjit_a64_emit`). | `x86_64`, `aarch64`, `x86`, `riscv` | `src/x86_64/`, `src/aarch64/`, `src/x86/`, `src/riscv/` |
 | Builder | Node list over an Assembler with passes (dead code, jumps to the next block, branch shortening) and a text formatter. | `builder.BuilderT`, `x86_64_builder`, `aarch64_builder`, `x86_builder`, `riscv_builder` | `src/core/builder.zig`, `src/*/builder.zig` |
 | IR and Compilers | Text IR with parser, verifier and reference interpreter. The Compilers lower it through the register allocator and a Builder to x86-64, AArch64, x86 and RV64 code. Integer IR on all four; scalar float, 128-bit vectors and object-code features on x86-64 and AArch64. | `ir`, `x86_64_compiler`, `aarch64_compiler`, `x86_compiler`, `riscv_compiler` | `src/core/ir.zig`, `src/*/compiler.zig` |
 | Register allocator | Linear scan (default) or graph coloring (Chaitin-Briggs, `Config.algo = .graph`), run once per register class. | `regalloc`, `reg_classes` | `src/core/regalloc.zig`, `src/core/reg_classes.zig` |
@@ -26,7 +26,7 @@ Design points:
 
 ## Names
 
-The project is zjit. Build artifacts use these names: Zig module `pyrlyn_jit` (bytecode module `bc2jit`), library `libpyrlyn-jit`, header `pyrlyn_jit.h`, C prefix `pjit_`, CMake package `pyrlyn-jit`, pkg-config `pyrlyn-jit`. Full table: [docs/BUILDING.md](docs/BUILDING.md#artifact-names).
+The project is zjit. Build artifacts use these names: Zig module `pyrlyn_jit` (bytecode module `bc2jit`), library `libpyrlyn-jit`, header `pyrlyn_jit.h`, C prefix `pjit_`, CMake package `pyrlyn-jit`, pkg-config `pyrlyn-jit`. Install and CMake details: [docs/BUILDING.md](docs/BUILDING.md).
 
 ## Quick start
 
