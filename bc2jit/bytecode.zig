@@ -1,5 +1,5 @@
 //! KXBC: a compact stack bytecode for single integer functions, the proposed hand-off format
-//! from the KotlinX AoT pipeline to the JIT (see bc2jit/README.md for the byte layout).
+//! from the ZKotlin AoT pipeline to the JIT (see bc2jit/README.md for the byte layout).
 //!
 //! A module is one function over `i64`: up to `max_args` arguments and an operand stack.
 //! - v0: straight-line code (push, add/sub/mul, dup/drop) and a trailing `ret`; depth <= 5.
