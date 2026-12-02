@@ -447,6 +447,8 @@ pub const Func = struct {
     personality: u32 = no_sym,
     /// Source files and positions (DWARF line tables of object files).
     files: std.ArrayList([]const u8) = .empty,
+    /// The file `file` found last (a `files` index).
+    last_file: u32 = 0,
     locs: std.ArrayList(Loc) = .empty,
     /// Frame slots (`slot`) and symbols (`addr`, `call @sym`).
     slots: std.ArrayList(Slot) = .empty,
@@ -485,11 +487,17 @@ pub const Func = struct {
         try f.symbols.append(f.alloc(), .{ .name = try f.alloc().dupe(u8, name), .direct = direct });
         return @intCast(f.symbols.items.len - 1);
     }
-    /// Index of source file `name` in `files` (added on first use).
+    /// Index of source file `name` in `files` (added on first use). Positions in a row are mostly in the file of
+    /// the one before, which is looked at first.
     pub fn file(f: *Func, name: []const u8) !u32 {
-        for (f.files.items, 0..) |n, i| if (std.mem.eql(u8, n, name)) return @intCast(i);
+        if (f.last_file < f.files.items.len and std.mem.eql(u8, f.files.items[f.last_file], name)) return f.last_file;
+        for (f.files.items, 0..) |n, i| if (std.mem.eql(u8, n, name)) {
+            f.last_file = @intCast(i);
+            return f.last_file;
+        };
         try f.files.append(f.alloc(), try f.alloc().dupe(u8, name));
-        return @intCast(f.files.items.len - 1);
+        f.last_file = @intCast(f.files.items.len - 1);
+        return f.last_file;
     }
     /// The next op emitted into `block` is at line `line` of file `name`, column `column` (0: none).
     pub fn addLoc(f: *Func, block: u32, name: []const u8, line: u32, column: u32) !void {
@@ -1351,6 +1359,50 @@ fn parseInt(comptime T: type, tok: ?[]const u8) ParseError!T {
     return std.fmt.parseInt(T, tok orelse return error.Syntax, 0);
 }
 
+/// The tokens of a line of the text form: what `std.mem.tokenizeAny(u8, line, " \t,")` gives, with the end of a
+/// token looked for `token_chunk` bytes at a time. Symbol names and file paths make most of the text.
+const Tokens = struct {
+    text: []const u8,
+    index: usize = 0,
+
+    fn next(tokens: *Tokens) ?[]const u8 {
+        const at = tokens.first() orelse return null;
+        tokens.index = tokenEnd(tokens.text, at);
+        return tokens.text[at..tokens.index];
+    }
+    fn peek(tokens: *const Tokens) ?[]const u8 {
+        const at = tokens.first() orelse return null;
+        return tokens.text[at..tokenEnd(tokens.text, at)];
+    }
+    fn first(tokens: *const Tokens) ?usize {
+        var i = tokens.index;
+        while (i < tokens.text.len and isTokenSeparator(tokens.text[i])) i += 1;
+        return if (i == tokens.text.len) null else i;
+    }
+};
+
+fn isTokenSeparator(c: u8) bool {
+    return c == ' ' or c == '\t' or c == ',';
+}
+
+/// How many bytes `tokenEnd` looks at at once.
+const token_chunk = std.simd.suggestVectorLength(u8) orelse 16;
+
+/// Where the token that starts at `start` ends: at the first separator, or the end of `text`.
+fn tokenEnd(text: []const u8, start: usize) usize {
+    const Chunk = @Vector(token_chunk, u8);
+    var i = start;
+    while (i + token_chunk <= text.len) : (i += token_chunk) {
+        const chunk: Chunk = text[i..][0..token_chunk].*;
+        const separators = @intFromBool(chunk == @as(Chunk, @splat(' '))) |
+            @intFromBool(chunk == @as(Chunk, @splat('\t'))) |
+            @intFromBool(chunk == @as(Chunk, @splat(',')));
+        if (std.simd.firstTrue(separators != @as(@Vector(token_chunk, u1), @splat(0)))) |at| return i + at;
+    }
+    while (i < text.len and !isTokenSeparator(text[i])) i += 1;
+    return i;
+}
+
 fn headerName(line: []const u8) []const u8 {
     const end = std.mem.indexOfScalar(u8, line, '(') orelse line.len - 1;
     return std.mem.trim(u8, line[0..end], " \t");
@@ -1368,12 +1420,17 @@ fn edgeTarget(names: *const std.StringHashMapUnmanaged(u32), a: std.mem.Allocato
 pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
     var f = Func.init(gpa);
     errdefer f.deinit();
-    // Pass 1: block names.
+    // Pass 1: block names, and the lines without their comments, the blank ones left out, so that pass 2 does
+    // not split and trim the text again.
     var names: std.StringHashMapUnmanaged(u32) = .empty;
     defer names.deinit(gpa);
-    var lines = std.mem.splitScalar(u8, src, '\n');
-    while (lines.next()) |raw| {
+    var lines: std.ArrayList([]const u8) = .empty;
+    defer lines.deinit(gpa);
+    var raw_lines = std.mem.splitScalar(u8, src, '\n');
+    while (raw_lines.next()) |raw| {
         const line = std.mem.trim(u8, raw[0 .. std.mem.indexOfScalar(u8, raw, '#') orelse raw.len], " \t\r");
+        if (line.len == 0) continue;
+        try lines.append(gpa, line);
         if (line.len > 1 and line[line.len - 1] == ':') {
             const name = headerName(line);
             if (names.contains(name)) return error.DuplicateLabel;
@@ -1381,10 +1438,7 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
         }
     }
     var cur: ?u32 = null;
-    lines = std.mem.splitScalar(u8, src, '\n');
-    while (lines.next()) |raw| {
-        const line = std.mem.trim(u8, raw[0 .. std.mem.indexOfScalar(u8, raw, '#') orelse raw.len], " \t\r");
-        if (line.len == 0) continue;
+    for (lines.items) |line| {
         if (line[line.len - 1] == ':') {
             // Pass 1 skipped one-character lines (a lone ':'): not a block header.
             cur = names.get(headerName(line)) orelse return error.Syntax;
@@ -1392,7 +1446,7 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
                 const rp = std.mem.lastIndexOfScalar(u8, line, ')') orelse return error.Syntax;
                 if (rp < lp) return error.Syntax;
                 var ps: std.ArrayList(VReg) = .empty;
-                var pit = std.mem.tokenizeAny(u8, line[lp + 1 .. rp], " \t,");
+                var pit: Tokens = .{ .text = line[lp + 1 .. rp] };
                 while (pit.next()) |tok| {
                     const v = try parseVReg(tok);
                     try ps.append(f.alloc(), v);
@@ -1402,7 +1456,7 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             }
             continue;
         }
-        var it = std.mem.tokenizeAny(u8, line, " \t,");
+        var it: Tokens = .{ .text = line };
         const first = it.next() orelse continue; // only separators
         if (std.mem.eql(u8, first, "func")) {
             f.name = try f.alloc().dupe(u8, it.next() orelse return error.Syntax);
@@ -1856,6 +1910,45 @@ pub const fib_src =
     \\done:
     \\  ret v1
 ;
+
+test "ir: Tokens splits a line as std.mem.tokenizeAny does" {
+    const testing = std.testing;
+    const fixed = [_][]const u8{
+        "",
+        " ",
+        ",,\t ",
+        "v1 = call @f v2, v3",
+        "  loc \"/a/b.rs\" 12 3",
+        "x",
+    };
+    var buf: [4 * token_chunk + 7]u8 = undefined;
+    var prng = std.Random.DefaultPrng.init(0x7a6a);
+    const alphabet = "ab ,\tv1@\"";
+    for (0..fixed.len + buf.len + 2000) |case| {
+        const line = if (case < fixed.len) fixed[case] else if (case - fixed.len < buf.len) line: {
+            // A run of one character as long as a chunk or longer, with a separator at every place in turn.
+            @memset(&buf, 'a');
+            buf[case - fixed.len] = ',';
+            break :line buf[0..];
+        } else line: {
+            const len = prng.random().uintAtMost(usize, buf.len);
+            for (buf[0..len]) |*c| c.* = alphabet[prng.random().uintLessThan(usize, alphabet.len)];
+            break :line buf[0..len];
+        };
+        var want = std.mem.tokenizeAny(u8, line, " \t,");
+        var got: Tokens = .{ .text = line };
+        while (true) {
+            const peeked = got.peek();
+            const w = want.next();
+            const g = got.next();
+            try testing.expectEqual(w == null, g == null);
+            try testing.expectEqual(w == null, peeked == null);
+            if (w == null) break;
+            try testing.expectEqualStrings(w.?, g.?);
+            try testing.expectEqualStrings(w.?, peeked.?);
+        }
+    }
+}
 
 test "ir: parse, verify, print round-trip, interpret" {
     var f = try parse(t.allocator, fib_src);
