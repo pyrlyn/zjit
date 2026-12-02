@@ -1,7 +1,9 @@
-# pyrlyn-jit architecture vs AsmJit
+# zjit architecture vs AsmJit
 
-Reference: AsmJit `0464e1c` (2026-10-16), read-only clone in `third_party/asmjit` (~115k lines C++).
-pyrlyn-jit: ~1.3k lines Zig 0.17, stdlib only.
+Reference: AsmJit `0464e1c` (2026-10-16), read-only clone in `third_party/asmjit` (~115k lines C++,
+see [third_party/THIRD_PARTY.txt](../third_party/THIRD_PARTY.txt)).
+zjit: Zig 0.17, stdlib only; about 132k lines in `src/` and `bc2jit/`, a large part of it generated
+encoder tables and tests.
 
 ## AsmJit, in brief
 | Layer | AsmJit | Notes |
@@ -17,55 +19,56 @@ pyrlyn-jit: ~1.3k lines Zig 0.17, stdlib only.
 | Misc | `Environment`/`Arch`, `CpuInfo`, `Formatter`/`Logger`, `ConstPool`, `FuncFrame`/calling conventions, `ErrorHandler`, PAuth, `ujit` (portable SIMD compiler) | |
 | Backends | x86/x64, AArch64 (AArch32 DB only) | |
 
-## pyrlyn-jit mapping
-| AsmJit | pyrlyn-jit | Status |
+## zjit mapping
+Zig API names are members of the `pyrlyn_jit` module (`src/pyrlyn_jit.zig`).
+
+| AsmJit | zjit | Status |
 |---|---|---|
-| `CodeHolder` + `CodeBuffer` (single .text) | `core/code_buffer.zig: CodeBuffer` (bytes, labels, fixups, `reset`, `finalize`) | done (one section) |
-| `Label`, `LabelEntry`, `Fixup` | `Label{id}`, `labels: ArrayList(u32)`, `Fixup{at,base,label,kind}` resolved in `finalize` | done: rel8/rel32 (x86), imm26/imm19 (a64) |
-| `RelocEntry`, base address, cross-section | — | todo |
-| `Environment`/`Arch` | `core/arch.zig` (host vs target kept separate) | done |
-| `BaseEmitter` virtual `_emit` | **none on purpose**: user calls `pyrlyn_jit.x86_64.Assembler` methods; everything comptime, no vtable | by design |
-| `x86::Assembler` | `x86_64/assembler.zig` | subset (below) |
-| `a64::Assembler` | `aarch64/assembler.zig` | small subset |
-| x86 (32-bit) | — | planned as its own module `x86/` (shares encoder pieces with x86_64 via comptime) |
-| Builder / Compiler / RA | — | todo (largest piece) |
-| Instruction DB + tablegen | hand-written encoders | todo: generate Zig encoders at build time from AsmJit's `db/*.json` (a `build.zig` step) |
-| `JitRuntime`/`VirtMem` | `core/jit_runtime.zig` (MAP_JIT + `pthread_jit_write_protect_np` on Apple arm64; RW→RX `mprotect` elsewhere) | bounded cache of eight released single-page mappings + opt-in dual mapping (`addDual`: mach_vm_remap / memfd); no page suballocation |
-| `JitAllocator` (pooled) | `core/jit_pool.zig` (`JitPool.Pool`; C: `pjit_pool_*`) | functions appended into shared 256 KiB chunks (16-byte aligned), chunk unmapped when its last function is released; MAP_JIT / dual mapping / RW-RX toggle (Rosetta 2, Windows); not thread-safe, no hole reuse inside a chunk |
-| `BaseEmitter` validation (`DiagnosticOptions::kValidateAssembler`) | `Options.validate` (comptime) | done for the current subset |
+| `CodeHolder` + `CodeBuffer` | `core/code_buffer.zig: CodeBuffer` (bytes, labels, fixups, relocations, `reset`, `finalize`, sticky errors, size and label caps) | JIT code is one section; `object.Module` adds sections for object files |
+| `Label`, `LabelEntry`, `Fixup` | `Label{id}`, `Fixup{at,base,label,kind}` resolved in `finalize` | done: rel8/rel32 (x86), imm26/imm19 (AArch64) and several RISC-V kinds; range-checked before patching |
+| `RelocEntry`, base address | `CodeBuffer.relocs` (`Reloc`, `RelocKind`) used by `object.Module`; no base-address API | object files only: code with relocations cannot run in the JIT runtimes |
+| `Environment`/`Arch` | `core/arch.zig` (`Arch`, `Environment`; host and target kept separate) | done |
+| `BaseEmitter` virtual `_emit` | **none on purpose**: the user calls `x86_64.Assembler` methods; everything comptime, no vtable | by design |
+| `x86::Assembler` | `x86_64/assembler.zig`: hand-written hot-path emitters plus `inst` (generated GP forms) and `vinst` (SSE to AVX-512, AVX10, AMX) | done, see "Instruction coverage" |
+| `a64::Assembler` | `aarch64/assembler.zig` (hand-written subset) and `aarch64/a64.zig` `emit` (generated table: base, NEON, SVE; reachable from the C ABI as `pjit_a64_emit`, not exported to Zig callers) | done, see "Instruction coverage" |
+| x86 (32-bit) | `x86/assembler.zig`: typed API over the shared GP encoder in 32-bit mode | done (GP forms and `vinst`) |
+| RISC-V | `riscv/assembler.zig`: RV64IMA, F/D, C, RV32 (`Assembler32`) | no AsmJit equivalent |
+| `BaseBuilder` | `core/builder.zig: BuilderT(Instr)` plus `x86_64`, `aarch64`, `x86`, `riscv` builders | done: node list, cursor, labels, align/embed/comment, passes `removeDeadCode`, `removeJumpsToNext`, `shortenBranches` (x86-64), text formatter |
+| `BaseCompiler` + RA pass | `core/ir.zig` (IR), `*/compiler.zig`, `core/regalloc.zig`, `core/reg_classes.zig` | done for x86-64, AArch64, x86 and RV64; see [ROADMAP.md](ROADMAP.md) and [FLOAT_LOWERING.md](FLOAT_LOWERING.md). Not an AsmJit-style API: the input is a text/Zig IR, not virtual registers on a Builder |
+| (none; `ujit` is the nearest) | `core/opt/` IR optimizer, `core/engine.zig` tiered engine | zjit only: [OPTIMIZER.md](OPTIMIZER.md) |
+| Instruction DB + tablegen | `tools/gen_tables.zig` generates `x86_64/{gp,vec}_table.zig` and `aarch64/a64_table.zig` from LLVM `.td`; `scripts/gen_isa_tables.py` generates the validation tables `isa.zig` from AsmJit's DB | done: [llvm-tables.md](llvm-tables.md) |
+| `JitRuntime`/`VirtMem` | `core/jit_runtime.zig` (`MAP_JIT` + `pthread_jit_write_protect_np` on Apple arm64; RW to RX `mprotect` elsewhere; VirtualAlloc on Windows) | bounded cache of eight released single-page mappings, opt-in dual mapping (`addDual`: mach_vm_remap / memfd) |
+| `JitAllocator` (pooled) | `core/jit_pool.zig` (`JitPool.Pool`; C: `pjit_pool_*`) | functions appended into shared 256 KiB chunks (16-byte aligned), chunk unmapped when its last function is released; not thread-safe, no hole reuse inside a chunk |
+| `DiagnosticOptions::kValidateAssembler` | `Options.validate` (comptime) plus ISA-form and CPU-feature checks | done |
 | `Logger` / emitter hooks | `Options.Hooks` (comptime type, `pre`/`post`) + `LogHooks`, x86-64 `Logger` (Intel-syntax listing), `CountingHooks`, `CallbackHooks`; also on the `inst` path | done |
-| `CpuInfo`, `Formatter`, `ConstPool`, `FuncFrame`, `ErrorHandler`, PAuth, `ujit` | — | todo |
+| `CpuInfo` | `x86_64/cpu.zig` (CPUID + XGETBV), `aarch64/cpu.zig` (sysctl on macOS) | done for those hosts |
+| `ErrorHandler` | `cb.keep(...)`, `cb.sticky`, `cb.error_handler` | done |
+| `Formatter` | `LogHooks`, x86-64 `Logger`, Builder text formatter | partial: no disassembling formatter for arbitrary operands |
+| `ConstPool`, `FuncFrame`, PAuth | no `ConstPool` or PAuth. Frames come from `CallConv.prolog/epilog` and the Compilers | not implemented |
 
 ### Build-time selection
-`zig build -Dtargets=x86_64,aarch64` (default both). Disabled backends are `void` in
-`pyrlyn_jit.zig`, so they are never analyzed or compiled. Hot path has no runtime dispatch:
-`Assembler` is a one-pointer struct, each method is a direct encoder that writes one
-instruction with a single 16-byte store into the pre-reserved buffer.
+`zig build -Dtargets=x86_64,aarch64` (default both). A disabled backend is `void` in
+`pyrlyn_jit.zig`, so it is never analyzed or compiled. The 32-bit x86 modules follow the x86_64
+option; RISC-V is always compiled. The hot path has no runtime dispatch: `Assembler` is a
+one-pointer struct, each method is a direct encoder that writes one instruction with a single
+16-byte store into the pre-reserved buffer.
 
-### x86-64 subset
-mov (r,r / r,imm shortest / r,m / m,r / m,imm32), movabs, lea, add/or/adc/sbb/and/sub/xor/cmp
-(r,r / r,imm8|imm32 incl. accumulator form / r,m / m,r), test, imul (r,r / r,m / r,r,imm),
-push/pop, call (label / reg / absolute via r11), jmp (label / reg), jcc (16 conditions), ret, nop.
-Memory: base, index*scale, disp8/disp32, no-base SIB, rsp/r12/rbp/r13 special cases. 64-bit operand size only.
+### Instruction coverage
+- **x86-64, hand-written emitters** (64-bit operands, shortest forms): mov (r,r / r,imm / r,m / m,r / m,imm32), movabs, lea, add/or/adc/sbb/and/sub/xor/cmp (r,r / r,imm / r,m / m,r), test, imul, push/pop, call (label / reg / absolute via r11), jmp, jcc (16 conditions), ret, nop, movzx/movsx, cmovcc/setcc, 30-bit immediate helpers, prolog/epilog and `CallConv` (SysV, Win64). Memory: base, index*scale, disp8/disp32, no-base SIB, rsp/r12/rbp/r13 special cases.
+- **x86-64, generated**: `inst` covers the legacy GP instructions of LLVM's X86 description with 8/16/32/64-bit operands, RIP-relative memory and immediates (1067 forms, 201 mnemonics). `vinst` covers every other form (SSE to SSE4.2, AVX/AVX2/FMA/F16C, AVX-512 with opmasks, broadcast and rounding, AVX10.2, MMX, x87, AMX): legacy, VEX, XOP and EVEX encodings, see "Generated vector encoder" below.
+- **x86 (32-bit)**: the same encoders in 32-bit mode (no REX, eax..edi, absolute disp32).
+- **AArch64, hand-written**: movz/movk/movImm (any u64), mov, add/sub (reg, imm12), mul/madd/msub/mneg, smulh/umulh, sdiv/udiv, neg, and/orr/eor, lsl/lsr/asr (imm), csel/cset, cmp, ldr/str (unsigned scaled offset), b/bl/b.cond/cbz/cbnz, blr, ret, udf, prolog/epilog and `CallConv` (AAPCS64).
+- **AArch64, generated**: `aarch64/a64.zig` `emit` over the table generated from LLVM's AArch64 description (base instructions, NEON, SVE and SME forms). The module does not export it as a Zig API; it is used by the C ABI (`pjit_a64_emit`, by mnemonic), by the AArch64 Compiler's immediate helpers and by the tests. `aarch64/neon.zig` and `x86_64/simd.zig` are small hand-written SIMD layers that only the tests use.
+- **RISC-V**: RV64I, M, A, F/D and C, RV32, pseudo-instructions (`li`, `la`, far calls and jumps).
 
-### AArch64 subset
-movz/movk/movImm (any u64), mov reg, add/sub (reg, imm12), mul, cmp (reg, imm12),
-ldr/str (unsigned scaled offset), b/bl/b.cond/cbz/cbnz to labels, blr, ret.
+Details and gaps: [LIMITATIONS.md](LIMITATIONS.md).
 
-## Remaining to reach AsmJit parity (realistic estimate, one experienced engineer)
-| Feature | Effort |
-|---|---|
-| Instruction-DB-driven x86 encoder (all GP, x87, SSE..AVX-512, APX, VEX/EVEX, operand-size variants) generated from `isa_x86.json` | 6–10 weeks |
-| Same for AArch64 (incl. NEON/SVE operands, logical immediates, shifted/extended regs) | 4–6 weeks |
-| x86 32-bit module | 1–2 weeks (after DB generator) |
-| Sections, relocations, base address, `ConstPool`, align/embed | 1–2 weeks |
-| JitAllocator (pooled, bitmap, dual-mapping, W^X per thread) | 1–2 weeks |
-| Builder (node list + passes) | 2 weeks |
-| Compiler: virtual regs, calling conventions, FuncFrame, prolog/epilog | 3–4 weeks |
-| Register allocator (CFG, liveness, local + global RA, spills) — AsmJit's hardest part | 6–10 weeks |
-| Formatter, full DB-driven validation, CpuInfo | 2–3 weeks |
-| Test suite parity (AsmJit's encoding tests, fuzzing vs llvm-mc) | ongoing, 2–3 weeks |
-| **Total** | **~7–11 engineer-months** for Assembler+Builder+Compiler parity on x86-64 + AArch64 |
+## Gaps compared with AsmJit
+- No `ConstPool` and no PAuth support.
+- No COFF object files (ELF64 and Mach-O 64 only) and no base-address or multi-section API for JIT code.
+- The Compilers take an IR, not virtual registers on a Builder, and have no AsmJit-style `FuncFrame` API.
+- No AArch32 backend, and no MIPS, PowerPC64, LoongArch64 or Wasm (see [TODO-ARCHES.md](../TODO-ARCHES.md)).
+- Register allocator: no lifetime holes, edge move resolution, loop-depth spill weights or two-address hints yet ([ROADMAP.md](ROADMAP.md)).
 
 ## Safety layer (validation + hooks)
 
@@ -83,9 +86,9 @@ pub fn movRR(a: Self, dst: Gp, src: Gp) Error!void {
 }
 ```
 
-The `checked` shortcut matters: an earlier version always went through `emit` and relied on
-LLVM to drop the unused `Ops` value. It did not always do so (label-heavy code was ~25%
-slower in the calls/loops benchmarks), so the off path now never builds `Ops` at all.
+The `checked` shortcut matters: routing every emitter through `emit` and relying on LLVM to
+drop the unused `Ops` value did not always work (label-heavy code was ~25% slower in the
+calls/loops benchmarks), so the off path never builds `Ops` at all.
 
 When a layer is on, `emit` (inline) does:
 1. `if (comptime opts.validate) try a.validate(id, ops);`
@@ -97,7 +100,7 @@ With both layers off the wrapper is the raw encoder, and the struct holds only t
 the benchmark (no slowdown, see bench/RESULTS.md).
 
 AsmJit does the same job at runtime: `BaseEmitter::_emit` always goes through a virtual call,
-checks `_diagnosticOptions` for validation, and calls the `Logger` if attached. pyrlyn-jit moves
+checks `_diagnosticOptions` for validation, and calls the `Logger` if attached. zjit moves
 that choice to compile time.
 
 ### What is validated and why
@@ -111,8 +114,9 @@ foreign labels; AArch64 register-31 ambiguity (SP vs XZR) and backward branch ra
 generated byte-exact suite `src/enc_tests.zig`.
 
 ### Limitations
-No CPU-feature checks (no SIMD yet), no RW/register-class info from an instruction DB;
-`ev.bytes` of forward branches has the displacement unpatched until `finalize`.
+No RW/register-class info from an instruction DB. CPU-feature checks exist (see the ISA database
+section below) but are off by default. `ev.bytes` of forward branches has the displacement
+unpatched until `finalize`.
 
 ## x86-64 emit hot path: inlining
 
@@ -141,3 +145,10 @@ Measured on the benchmark, not by rule:
 - `gp.emit` matches every form of the comptime-known mnemonic, encodes each match into a 16-byte scratch and keeps the shortest. Immediates are normalized to the operand size, so `0xFFFFFFFF` on a 32-bit operand can use the imm8 form. 8-bit `spl/bpl/sil/dil` get an empty REX.
 - RIP-relative is ModRM mod=00 rm=101 + disp32. With a label, a `rel32` fixup is added with `base` = end of instruction, so a trailing immediate is handled correctly.
 - This path is separate from the hand-written hot-path emitters (whose bytes and benchmarks are unchanged). It is meant for coverage; the hot path stays specialized.
+
+## Generated vector encoder (`src/x86_64/vec.zig`)
+
+- Covers every non-GP x86 form of LLVM's X86 description (`vec_table.zig`): SSE to SSE4.2, AVX/AVX2/FMA/F16C, AVX-512 (all subsets), AVX10.2, MMX/3DNow!, x87, mask operations, AMX, crypto and system instructions. See [llvm-tables.md](llvm-tables.md).
+- Implements legacy, VEX, XOP and EVEX encodings, including opmasks (`{k}`, `{z}`), embedded broadcast, `{er}` rounding, `{sae}`, compressed disp8*N and VSIB.
+- Form selection follows AsmJit: the first matching legacy or VEX form wins; EVEX is used when the operands need it (zmm, registers 16..31, opmask, broadcast, rounding or SAE) or when `.evex = true` is set.
+- Entry points: `Assembler.vinst(mnemonic, operands, extra)` (hooks, validation and CPU checks) on `x86_64` and `x86`, or `vec.emit(&buf, ...)` on a raw `CodeBuffer`.

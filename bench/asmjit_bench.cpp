@@ -1,6 +1,8 @@
 // AsmJit side of the pyrlyn-jit benchmark. Same instruction streams as bench_x86_64.zig.
 #include <asmjit/x86.h>
+#include <algorithm>
 #include <chrono>
+#include <vector>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -9,6 +11,14 @@ using namespace asmjit::x86;
 
 static const Gp R[15] = {rax, rcx, rdx, rbx, rbp, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, r15};
 static const int UNITS = 256;
+// Per-function latency percentiles printed next to the per-instruction averages.
+static const size_t MEDIAN_PERCENT = 50;
+static const size_t TAIL_PERCENT = 99;
+
+// Nearest-rank percentile of an ascending-sorted, non-empty sample set.
+static double percentile(const std::vector<double>& sorted, size_t percent) {
+  return sorted[(sorted.size() - 1) * percent / 100];
+}
 
 static int straight(Assembler& a) {
   int n = 0;
@@ -78,6 +88,7 @@ int main(int argc, char** argv) {
     Assembler a(&code);
     if (getenv("ASMJIT_OPT_SIZE")) a.add_encoding_options(EncodingOptions::kOptimizeForSize);
     int n = 0; double best = 1e30, total = 0;
+    std::vector<double> samples(iters);
     for (int it = 0; it < iters; it++) {
       auto t0 = std::chrono::steady_clock::now();
       code.reinit();
@@ -85,11 +96,14 @@ int main(int argc, char** argv) {
       code.flatten(); code.resolve_cross_section_fixups();
       auto t1 = std::chrono::steady_clock::now();
       double ns = std::chrono::duration<double, std::nano>(t1 - t0).count();
+      samples[it] = ns;
       total += ns; if (ns < best) best = ns;
     }
+    std::sort(samples.begin(), samples.end());
     CodeBuffer& buf = code.text_section()->buffer();
-    printf("asmjit %-9s instrs=%d bytes=%zu avg_ns_per_instr=%.2f min_ns_per_instr=%.2f\n",
-           names[s], n, buf.size(), total / iters / n, best / n);
+    printf("asmjit %-9s instrs=%d bytes=%zu avg_ns_per_instr=%.2f min_ns_per_instr=%.2f p50_ns=%.0f p99_ns=%.0f\n",
+           names[s], n, buf.size(), total / iters / n, best / n,
+           percentile(samples, MEDIAN_PERCENT), percentile(samples, TAIL_PERCENT));
     if (dump) { char p[512]; snprintf(p, sizeof p, "%s/asmjit_%s.bin", dump, names[s]);
       FILE* f = fopen(p, "wb"); fwrite(buf.data(), 1, buf.size(), f); fclose(f); }
   }

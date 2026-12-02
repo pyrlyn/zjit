@@ -1,4 +1,4 @@
-# pyrlyn-jit C API (and C++, Rust, Zig)
+# zjit C API (and C++, Rust, Zig)
 
 `include/pyrlyn_jit.h` is a stable C ABI over pyrlyn-jit. It uses only scalars, opaque handles
 (`pjit_buffer`, `pjit_func`) and two plain operand structs (`pjit_a64_op`, `pjit_x64_op`) with

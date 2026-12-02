@@ -36,12 +36,27 @@ Tests:
 - `bench/bench_x86_64.zig` tests: every benchmark scenario is byte-identical to AsmJit's output
   (`bench/ref/*.bin`) with layers off, validate on, and validate + counting hook.
 
+## Artifact names
+
+The project is called zjit. Its build artifacts use the `pyrlyn-jit` / `pyrlyn_jit` / `pjit_` names:
+
+| Kind | Name |
+|---|---|
+| Zig module (`build.zig`, `@import`) | `pyrlyn_jit` (the bytecode module is `bc2jit`) |
+| Zig package dependency name (`build.zig.zon`) | your choice, for example `zjit` (see [OBJECT_FILES.md](OBJECT_FILES.md#using-zjit-as-a-zig-package)) |
+| Static / shared library | `libpyrlyn-jit.a`, `libpyrlyn-jit.{dylib,so}` |
+| Headers | `include/pyrlyn_jit.h`, `pyrlyn_jit.hpp`, `pyrlyn_jit_fast.h`, `bc2jit.h` |
+| C symbol prefix | `pjit_` (bytecode API: `pjit_bc2jit_`) |
+| pkg-config | `pyrlyn-jit` (`lib/pkgconfig/pyrlyn-jit.pc`) |
+| CMake | package `pyrlyn-jit`, targets `pyrlyn-jit::pyrlyn-jit` and `pyrlyn-jit::pyrlyn-jit_shared`, options `PYRLYN_JIT_*` |
+| Environment variables | `PYRLYN_JIT_FUZZ_ROUNDS`, `PYRLYN_JIT_FUZZ_ITERS`, `PYRLYN_JIT_FUZZ_SEED`, `PJIT_HOOK`, `PJIT_BENCH_*` |
+
 ## Using from C/C++ (install, pkg-config, CMake, CPM)
 
 `build.zig` is the primary build. `zig build install` installs the C ABI library:
 
 ```sh
-zig build install -Doptimize=ReleaseFast --prefix /opt/pyrlyn-jit
+zig build install -Doptimize=ReleaseFast --prefix /opt/zjit
 # lib/libpyrlyn-jit.a, lib/libpyrlyn-jit.{dylib,so}, include/pyrlyn_jit.h, include/pyrlyn_jit.hpp,
 # lib/pkgconfig/pyrlyn-jit.pc (relocatable; -Dversion=... sets its Version)
 ```
@@ -51,9 +66,9 @@ On macOS the installed `libpyrlyn-jit.a` is re-packed with the system `ar`, so A
 **pkg-config:**
 
 ```sh
-export PKG_CONFIG_PATH=/opt/pyrlyn-jit/lib/pkgconfig
-cc main.c $(pkg-config --cflags --libs pyrlyn-jit) -Wl,-rpath,/opt/pyrlyn-jit/lib   # shared
-cc main.c $(pkg-config --cflags pyrlyn-jit) /opt/pyrlyn-jit/lib/libpyrlyn-jit.a          # static
+export PKG_CONFIG_PATH=/opt/zjit/lib/pkgconfig
+cc main.c $(pkg-config --cflags --libs pyrlyn-jit) -Wl,-rpath,/opt/zjit/lib   # shared
+cc main.c $(pkg-config --cflags pyrlyn-jit) /opt/zjit/lib/libpyrlyn-jit.a          # static
 ```
 
 **CMake** (3.20+, needs `zig` on `PATH` or `-DPYRLYN_JIT_ZIG_EXECUTABLE=...`). The top-level
@@ -64,7 +79,7 @@ Debug → Debug); override with `-DPYRLYN_JIT_OPTIMIZE=...`, backends with `-DPY
 
 ```cmake
 # add_subdirectory
-add_subdirectory(third_party/zig-jit)
+add_subdirectory(third_party/zjit)
 target_link_libraries(app PRIVATE pyrlyn-jit::pyrlyn-jit)
 
 # FetchContent
@@ -79,12 +94,12 @@ CPMAddPackage(NAME pyrlyn-jit GITHUB_REPOSITORY pyrlyn/zjit GIT_TAG main)
 find_package(pyrlyn-jit 0.1 REQUIRED CONFIG)
 ```
 
-Install via CMake: `cmake -S . -B build -DCMAKE_INSTALL_PREFIX=/opt/pyrlyn-jit && cmake --build build && cmake --install build`
+Install via CMake: `cmake -S . -B build -DCMAKE_INSTALL_PREFIX=/opt/zjit && cmake --build build && cmake --install build`
 (adds `lib/cmake/pyrlyn-jit/pyrlyn-jitConfig.cmake` and `pyrlyn-jitConfigVersion.cmake`).
 `examples/cmake/` is a consumer project linking `examples/c/main.c` against both targets:
 
 ```sh
 cmake -S examples/cmake -B build/example && cmake --build build/example && build/example/example_c
-cmake -S examples/cmake -B build/example-pkg -DPYRLYN_JIT_USE_FIND_PACKAGE=ON -DCMAKE_PREFIX_PATH=/opt/pyrlyn-jit
+cmake -S examples/cmake -B build/example-pkg -DPYRLYN_JIT_USE_FIND_PACKAGE=ON -DCMAKE_PREFIX_PATH=/opt/zjit
 ```
 

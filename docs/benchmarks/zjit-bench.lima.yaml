@@ -1,0 +1,11 @@
+# Lima VM used for the zjit vs AsmJit benchmarks (isolated from host noise).
+minimumLimaVersion: 2.0.0
+base:
+- template:ubuntu-26.04
+vmType: vz
+arch: aarch64
+cpus: 2
+memory: 4GiB
+disk: 12GiB
+# No host mounts: sources are copied in, so builds and runs stay inside the VM.
+mounts: []

@@ -1,6 +1,7 @@
 //! pyrlyn-jit side of the codegen benchmark; mirrors asmjit_bench.cpp instruction-for-instruction.
 //! usage: bench_x86_64 [iters] [dump_dir]
 const std = @import("std");
+const builtin = @import("builtin");
 const pjit = @import("pyrlyn_jit");
 const x = pjit.x86_64;
 /// Safety layer follows build options: `-Dvalidate` turns on operand validation, `-Dhooks`
@@ -161,18 +162,23 @@ pub fn main(init: std.process.Init) !void {
         var n: u32 = 0;
         var best: u64 = std.math.maxInt(u64);
         var total: u64 = 0;
-        for (0..iters) |_| {
+        const samples = try gpa.alloc(u64, iters);
+        defer gpa.free(samples);
+        for (samples) |*sample| {
             const t0 = now();
             cb.reset();
             n = try @call(.always_inline, f, .{a});
             try cb.finalize();
             const ns = now() - t0;
+            sample.* = ns;
             total += ns;
             best = @min(best, ns);
         }
+        std.mem.sort(u64, samples, {}, std.sort.asc(u64));
         const nf: f64 = @floatFromInt(n);
-        std.debug.print("pyrlyn_jit {s:<9} instrs={d} bytes={d} avg_ns_per_instr={d:.2} min_ns_per_instr={d:.2}\n", .{
-            name, n, cb.code().len, @as(f64, @floatFromInt(total)) / @as(f64, @floatFromInt(iters)) / nf, @as(f64, @floatFromInt(best)) / nf,
+        std.debug.print("pyrlyn_jit {s:<9} instrs={d} bytes={d} avg_ns_per_instr={d:.2} min_ns_per_instr={d:.2} p50_ns={d} p99_ns={d}\n", .{
+            name,                                n,                                 cb.code().len, @as(f64, @floatFromInt(total)) / @as(f64, @floatFromInt(iters)) / nf, @as(f64, @floatFromInt(best)) / nf,
+            percentile(samples, median_percent), percentile(samples, tail_percent),
         });
         if (comptime bo.bench_counting) std.debug.assert(counter.instructions == n * iters);
         if (comptime A.Hooks == x.CallbackHooks) if (attach_cb) std.debug.assert(cb_count == n * iters);
@@ -186,9 +192,25 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
+/// Per-function latency percentiles printed next to the per-instruction averages.
+const median_percent = 50;
+const tail_percent = 99;
+
+/// Nearest-rank percentile of an ascending-sorted, non-empty sample set.
+fn percentile(sorted: []const u64, comptime percent: u64) u64 {
+    return sorted[(sorted.len - 1) * percent / 100];
+}
+
+/// Darwin clock id for CLOCK_UPTIME_RAW (monotonic, not advanced while asleep).
+const darwin_clock_uptime_raw = 4;
+const ns_per_s = std.time.ns_per_s;
+
 extern "c" fn clock_gettime_nsec_np(clock: c_int) u64;
 inline fn now() u64 {
-    return clock_gettime_nsec_np(4); // CLOCK_UPTIME_RAW
+    if (comptime builtin.os.tag.isDarwin()) return clock_gettime_nsec_np(darwin_clock_uptime_raw);
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.MONOTONIC, &ts);
+    return @as(u64, @intCast(ts.sec)) * ns_per_s + @as(u64, @intCast(ts.nsec));
 }
 
 // ---- tests: the harness emits exactly what AsmJit emits (golden files from asmjit_bench) ----

@@ -1,0 +1,22 @@
+# Wiring check for zbmk + pyrlyn-charts. Not a published comparison.
+# Run: python3 scripts/zbmk_bench.py smoke
+name = "smoke"
+description = "Tiny portable CLI workload to check zbmk and pyrlyn-charts"
+profile = "server"
+
+[defaults]
+warmups = 0
+runs = 1
+timeout_ms = 10000
+
+[[runtimes]]
+name = "zjit"
+kind = "cli"
+command = ["/bin/sh", "-c", "{args}"]
+version_args = []
+
+[[benchmarks]]
+name = "count-10k"
+args = ["i=0; while [ $i -lt 10000 ]; do i=$((i+1)); done; echo $i"]
+ops_per_run = 10000
+expect = { stdout = "10000" }
