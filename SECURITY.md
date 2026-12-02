@@ -1,6 +1,6 @@
 # Security
 
-pyrlyn-jit generates and runs machine code, so memory-safety and W^X are treated as hard requirements.
+zjit generates and runs machine code, so memory-safety and W^X are treated as hard requirements.
 
 ## Executable memory (W^X)
 - Memory is never writable and executable for the same thread at the same time.

@@ -1,6 +1,6 @@
 # bc2jit
 
-Compiles a KXBC bytecode function to machine code with pyrlyn-jit for one target selected at
+Compiles a KXBC bytecode function to machine code with zjit for one target selected at
 run time, and runs it when that target is the host.
 
 ```
@@ -222,7 +222,7 @@ may appear anywhere.
 ## Lowering
 
 v1 modules outside the direct emitter's compatible straight-line subset are lowered through
-the pyrlyn-jit IR (`lower_ir.zig`): every stack slot, local and
+the zjit IR (`lower_ir.zig`): every stack slot, local and
 argument becomes a mutable IR vreg, basic blocks start at jump targets and after branches, and
 the x86-64, AArch64 or RV64 Compiler does register allocation (linear scan with spilling, so
 all 64 stack slots work), the host C ABI and branch lowering. `div`/`rem` get guard blocks for
