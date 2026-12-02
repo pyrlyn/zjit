@@ -406,10 +406,20 @@ pub const Module = struct {
         try m.addUnwind(sym, @intCast(cb.code().len), &info, personality);
         if (info.lines.items.len != 0) {
             const first: u32 = @intCast(m.line_rows.items.len);
+            // The module index of each file of the function, looked up by name at its first row rather than at every
+            // one (a file no row names stays out of the module, as before).
+            const file_of = try gpa.alloc(?u32, f.files.items.len);
+            defer gpa.free(file_of);
+            @memset(file_of, null);
+            try m.line_rows.ensureUnusedCapacity(m.gpa, info.lines.items.len);
             for (info.lines.items) |l| {
                 var row = l;
-                row.file = try m.fileIndex(f.files.items[l.file]);
-                try m.line_rows.append(m.gpa, row);
+                row.file = file_of[l.file] orelse found: {
+                    const index = try m.fileIndex(f.files.items[l.file]);
+                    file_of[l.file] = index;
+                    break :found index;
+                };
+                m.line_rows.appendAssumeCapacity(row);
             }
             try m.line_funcs.append(m.gpa, .{ .sym = sym, .size = @intCast(cb.code().len), .first = first, .len = @intCast(info.lines.items.len) });
         }
