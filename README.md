@@ -42,7 +42,7 @@ Apple M3 Max host. The VM has no host mounts and runs nothing else, which keeps 
 out of the numbers. Zig 0.17.0, g++ 15.2.0; zjit e47aa89, AsmJit 0464e1c; median of 9 runs
 x 5000 iterations. Full config: [docs/benchmarks/ENVIRONMENT.md](docs/benchmarks/ENVIRONMENT.md),
 [Lima YAML](docs/benchmarks/zjit-bench.lima.yaml), raw data:
-[results.json](docs/benchmarks/results.json).
+[results.json](docs/benchmarks/results.json). The same two harnesses can also be run with [zbmk](https://github.com/pyrlyn/zbmk) and drawn with [pyrlyn-charts](https://github.com/pyrlyn/benchcharts); see [docs/benchmarks/ZBMK.md](docs/benchmarks/ZBMK.md).
 
 ![Throughput](docs/benchmarks/throughput.svg)
 ![Latency p50](docs/benchmarks/latency_p50.svg)
