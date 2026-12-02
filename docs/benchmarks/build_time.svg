@@ -1,0 +1,27 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='760' height='380' viewBox='0 0 760 380' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>
+<rect width='760' height='380' fill='#ffffff'/>
+<text x='70' y='22' font-size='16' font-weight='600' fill='#1f2933'>Library build time from clean (lower is better)</text>
+<text x='70' y='40' font-size='11' fill='#52606d'>median of 3 warm clean builds, 2 vCPU; AsmJit: CMake + Ninja Release; zjit: zig build lib ReleaseFast</text>
+<line x1='70' x2='740' y1='310.0' y2='310.0' stroke='#e4e7eb'/>
+<text x='64' y='314.0' font-size='10' text-anchor='end' fill='#52606d'>0</text>
+<line x1='70' x2='740' y1='259.2' y2='259.2' stroke='#e4e7eb'/>
+<text x='64' y='263.2' font-size='10' text-anchor='end' fill='#52606d'>10</text>
+<line x1='70' x2='740' y1='208.4' y2='208.4' stroke='#e4e7eb'/>
+<text x='64' y='212.4' font-size='10' text-anchor='end' fill='#52606d'>20</text>
+<line x1='70' x2='740' y1='157.6' y2='157.6' stroke='#e4e7eb'/>
+<text x='64' y='161.6' font-size='10' text-anchor='end' fill='#52606d'>30</text>
+<line x1='70' x2='740' y1='106.8' y2='106.8' stroke='#e4e7eb'/>
+<text x='64' y='110.8' font-size='10' text-anchor='end' fill='#52606d'>40</text>
+<line x1='70' x2='740' y1='56.0' y2='56.0' stroke='#e4e7eb'/>
+<text x='64' y='60.0' font-size='10' text-anchor='end' fill='#52606d'>50</text>
+<text transform='translate(16 183.0) rotate(-90)' font-size='11' text-anchor='middle' fill='#52606d'>seconds</text>
+<rect x='153.8' y='264.1' width='249.2' height='45.9' fill='#9aa5b1'/>
+<text x='278.4' y='261.1' font-size='9' text-anchor='middle' fill='#323f4b'>9.03</text>
+<rect x='405.0' y='120.1' width='249.2' height='189.9' fill='#2f6fde'/>
+<text x='529.6' y='117.1' font-size='9' text-anchor='middle' fill='#323f4b'>37.39</text>
+<text x='405.0' y='326' font-size='11' text-anchor='middle' fill='#1f2933'>library build</text>
+<rect x='70' y='349' width='10' height='10' fill='#9aa5b1'/>
+<text x='84' y='358' font-size='11' fill='#1f2933'>AsmJit</text>
+<rect x='140' y='349' width='10' height='10' fill='#2f6fde'/>
+<text x='154' y='358' font-size='11' fill='#1f2933'>zjit (layers off)</text>
+</svg>

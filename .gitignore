@@ -9,6 +9,8 @@ bench/build-asmjit/
 bench/out/
 bench/bins/
 bench/asmjit_bench
+bench/zjit_bench_off
+bench/zjit_bench_validate
 *.log
 # binaries
 *.o

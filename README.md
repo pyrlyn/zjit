@@ -28,6 +28,50 @@ Design points:
 
 The project is zjit. Build artifacts use these names: Zig module `pyrlyn_jit` (bytecode module `bc2jit`), library `libpyrlyn-jit`, header `pyrlyn_jit.h`, C prefix `pjit_`, CMake package `pyrlyn-jit`, pkg-config `pyrlyn-jit`. Install and CMake details: [docs/BUILDING.md](docs/BUILDING.md).
 
+## Benchmarks
+
+zjit vs AsmJit on the same six x86-64 codegen scenarios (straight-line ALU, calls, label
+loops, memory operands, AVX/FMA, AVX-512; 1.3k–1.6k instructions each, buffer reset every
+iteration). Both libraries emit byte-identical code in every scenario (AsmJit with
+`kOptimizeForSize`). zjit is built with `-Doptimize=ReleaseFast -Dhooks=false`; the light
+bars are the same harness with operand validation on (`-Dvalidate=true`).
+
+**Test environment.** All runs happened in a dedicated Lima VM: Ubuntu 26.04 LTS
+(Linux 7.0 aarch64), 2 vCPU, 4 GiB RAM, `vmType: vz` (native aarch64, no emulation) on an
+Apple M3 Max host. The VM has no host mounts and runs nothing else, which keeps host noise
+out of the numbers. Zig 0.17.0, g++ 15.2.0; zjit e47aa89, AsmJit 0464e1c; median of 9 runs
+x 5000 iterations. Full config: [docs/benchmarks/ENVIRONMENT.md](docs/benchmarks/ENVIRONMENT.md),
+[Lima YAML](docs/benchmarks/zjit-bench.lima.yaml), raw data:
+[results.json](docs/benchmarks/results.json).
+
+![Throughput](docs/benchmarks/throughput.svg)
+![Latency p50](docs/benchmarks/latency_p50.svg)
+![Latency p99](docs/benchmarks/latency_p99.svg)
+![Code size](docs/benchmarks/code_size.svg)
+![Build time](docs/benchmarks/build_time.svg)
+![Peak RSS](docs/benchmarks/peak_rss.svg)
+
+| Metric | AsmJit | zjit | zjit vs AsmJit |
+|---|--:|--:|--:|
+| Throughput, GP scenarios (M instr/s) | 95–137 | 524–826 | 4.2–7.0x faster |
+| Throughput, AVX / AVX-512 (M instr/s) | 121 / 113 | 269 / 242 | 2.2x / 2.1x faster |
+| Latency per function, p50 (µs) | 10.4–13.3 | 1.9–6.1 | 2.2–6.8x lower |
+| Latency per function, p99 (µs) | 14.5–18.6 | 2.5–8.0 | 2.1–6.7x lower |
+| Generated code size | 3330–11007 B | same bytes | equal |
+| Peak RSS, whole harness (MiB) | 3.67 | 1.78 | 2.1x lower |
+| Library build from clean, 2 vCPU (s) | 9.0 | 37.4 | 4.1x slower |
+
+Where zjit wins: emission is 4–7x faster on general-purpose code and about 2x faster on
+SIMD; tail latency stays low; the harness process uses half the memory. With validation on
+zjit is still 2.1–6.0x faster than AsmJit. Where it loses: building the library takes about
+4x longer (Zig compiles the whole library, including the IR compiler and optimizer, as one
+unit). Code size is a tie: the output is byte-for-byte the same. The SIMD encoder (table
+driven) is the slowest zjit path, so the gap is smallest there.
+
+Scope: these are codegen numbers (x86-64 code emitted on an aarch64 host); executing the
+generated code and `JitRuntime.add` are not part of this comparison. Method and older
+results: [docs/BENCHMARKS.md](docs/BENCHMARKS.md), [bench/RESULTS.md](bench/RESULTS.md).
+
 ## Quick start
 
 ```zig
