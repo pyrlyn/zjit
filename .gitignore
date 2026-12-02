@@ -26,3 +26,8 @@ scripts/__pycache__/
 /_c/
 /_d/
 /build/
+
+# zbmk local install and reports
+.tools/
+zbmk-out/
+bench/zbmk-out/

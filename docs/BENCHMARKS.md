@@ -16,6 +16,8 @@ python3 -m pip install -r scripts/requirements-charts.txt
 python3 scripts/bench_charts.py
 ```
 
+The same harnesses can also be run with zbmk; see [ZBMK.md](benchmarks/ZBMK.md).
+
 ## Manual runs
 
 ```sh
