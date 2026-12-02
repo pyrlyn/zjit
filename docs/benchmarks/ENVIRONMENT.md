@@ -14,7 +14,7 @@ busy desktop.
 | Guest OS | Ubuntu 26.04 LTS (Resolute Raccoon), Linux 7.0.0-28-generic aarch64 |
 | Zig | 0.17.0 (official aarch64-linux tarball; same version as `mise.toml`) |
 | C++ | g++ 15.2.0 (Ubuntu 15.2.0-16ubuntu1), CMake 4.2.3, Ninja 1.13.2 |
-| Python | 3.14.4 (driver and chart scripts, stdlib only) |
+| Python | 3.14.4 (driver script stdlib only; charts drawn later with pyrlyn-charts, also stdlib only) |
 | Peak RSS | GNU time from the Ubuntu `time` package (`/usr/bin/time -f %M`) |
 | AsmJit | commit 0464e1c, CMake `Release` + `ASMJIT_STATIC=ON` (AsmJit's own release flags, `-O2`) |
 | zjit | commit e47aa89 plus this change's harness edits; `-Doptimize=ReleaseFast -Dhooks=false` (layers off) and `-Doptimize=ReleaseFast -Dvalidate=true` (validate on) |
@@ -26,6 +26,7 @@ limactl create --name zjit-bench docs/benchmarks/zjit-bench.lima.yaml && limactl
 # inside the VM: g++ cmake ninja-build time python3 git, Zig 0.17.0 on PATH,
 # AsmJit cloned at 0464e1c next to the zjit sources, then:
 python3 scripts/bench_asmjit.py --asmjit ../asmjit --runs 9 --iters 5000
-# anywhere (stdlib Python):
+# anywhere (pyrlyn-charts, standard library only):
+python3 -m pip install -r scripts/requirements-charts.txt
 python3 scripts/bench_charts.py
 ```

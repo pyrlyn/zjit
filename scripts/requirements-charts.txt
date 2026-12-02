@@ -1,0 +1,4 @@
+# pyrlyn-charts: the shared Pyrlyn benchmark chart library (Python standard library only).
+# TODO: switch to @v0.1.0 once https://github.com/pyrlyn/benchcharts/pull/1 is merged and tagged;
+# until then this pins that pull request's head commit.
+pyrlyn-charts @ git+https://github.com/pyrlyn/benchcharts@04c1088fea8e72ef226de7fa5ec4812af3fcc808

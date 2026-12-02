@@ -1,0 +1,49 @@
+name: Benchmark charts
+
+# Regenerates the benchmark SVG charts with pyrlyn-charts (https://github.com/pyrlyn/benchcharts) from
+# the committed data and fails if they differ from the committed SVGs. PNGs are not compared: their
+# pixels depend on the renderer and the installed fonts.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/benchmarks/**"
+      - "scripts/bench_charts.py"
+      - "scripts/requirements-charts.txt"
+      - ".github/workflows/benchmark-charts.yml"
+  pull_request:
+    paths:
+      - "docs/benchmarks/**"
+      - "scripts/bench_charts.py"
+      - "scripts/requirements-charts.txt"
+      - ".github/workflows/benchmark-charts.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  charts:
+    name: charts (regenerate and compare)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pyrlyn-charts
+        run: |
+          python3 -m venv "$RUNNER_TEMP/charts-venv"
+          "$RUNNER_TEMP/charts-venv/bin/pip" install -r scripts/requirements-charts.txt
+      - name: Regenerate the SVG charts
+        run: |
+          "$RUNNER_TEMP/charts-venv/bin/python" scripts/bench_charts.py
+      - name: Committed SVGs are up to date
+        run: |
+          git status --short
+          git diff --exit-code --stat -- '*.svg'
