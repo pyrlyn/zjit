@@ -487,6 +487,8 @@ pub const Func = struct {
     param_types: []const Type = &.{},
     /// Empty for the legacy ABI; otherwise one entry per parameter, including sret.
     param_abi: []const ArgAbi = &.{},
+    /// Explicit opt-in for existing 128-bit vector values crossing the AArch64 ABI.
+    vector_abi: bool = false,
     ret_ty: Type = .i64,
     /// Second result type: the function returns pairs (`ret2`).
     ret2_ty: ?Type = null,
@@ -571,7 +573,7 @@ pub const Func = struct {
         // Source positions name ops: passes that move ops would invalidate them.
         if (f.locs.items.len != 0) return true;
         if (f.ret_ty != .i64 or f.slots.items.len != 0 or f.symbols.items.len != 0) return true;
-        if (f.ret2_ty != null or f.sret_param or f.personality != no_sym or f.param_abi.len != 0) return true;
+        if (f.ret2_ty != null or f.sret_param or f.personality != no_sym or f.param_abi.len != 0 or f.vector_abi) return true;
         for (f.param_types) |pt| if (pt != .i64) return true;
         for (f.blocks.items) |b| for (b.ops.items) |o| switch (o) {
             .slot, .addr, .landingpad => return true,
@@ -1051,14 +1053,14 @@ pub const Func = struct {
                 .call => |x| {
                     if (V) try f.checkSpecial(.call, x, oi == last);
                     if (T) {
-                        if (x.ret_ty.isVector() or x.ret2_ty.isVector()) return error.TypeMismatch;
+                        if (x.ret2_ty.isVector() or (x.ret_ty.isVector() and (!f.vector_abi or x.dst2 != no_vreg or x.sret))) return error.TypeMismatch;
                         _ = try set(ty, x.dst, x.ret_ty);
                         if (x.dst2 != no_vreg) _ = try set(ty, x.dst2, x.ret2_ty);
                         // Untyped calls (absolute address, i64 result, in a function without a
                         // typed signature) keep i64 arguments; the others take scalars of any
                         // class (checked after inference). Callee and indirect-result
                         // addresses are i64.
-                        if (x.sym == no_sym and x.ret_ty == .i64 and f.param_types.len == 0 and !x.extended()) for (x.args) |arg| try C.is(ty, required, arg, .i64);
+                        if (x.sym == no_sym and x.ret_ty == .i64 and f.param_types.len == 0 and !x.extended() and !f.vector_abi) for (x.args) |arg| try C.is(ty, required, arg, .i64);
                         if (x.indirect) try C.is(ty, required, x.args[0], .i64);
                         if (x.sret) try C.is(ty, required, x.params()[0], .i64);
                     }
@@ -1135,11 +1137,11 @@ pub const Func = struct {
             if (need) |want| if (out[i] != want) return error.TypeMismatch;
         }
         for (f.param_abi, 0..) |a, i| if (a.narrow() and f.paramType(i) != .i64) return error.TypeMismatch;
-        for (f.param_types) |pt| if (pt.isVector()) return error.TypeMismatch;
-        if (f.ret_ty.isVector() or (f.ret2_ty orelse Type.i64).isVector()) return error.TypeMismatch;
+        for (f.param_types) |pt| if (pt.isVector() and (!f.vector_abi or f.sret_param or f.ret2_ty != null)) return error.TypeMismatch;
+        if ((f.ret2_ty orelse Type.i64).isVector() or (f.ret_ty.isVector() and (!f.vector_abi or f.sret_param or f.ret2_ty != null))) return error.TypeMismatch;
         for (f.blocks.items) |b| for (b.ops.items) |o| switch (o) {
             .call => |x| {
-                for (x.args) |arg| if (out[arg].isVector()) return error.TypeMismatch;
+                for (x.args) |arg| if (out[arg].isVector() and (!f.vector_abi or x.sret or x.dst2 != no_vreg)) return error.TypeMismatch;
                 for (x.params(), 0..) |arg, i| if (x.argAbi(i).narrow() and out[arg] != .i64) return error.TypeMismatch;
             },
             else => {},
@@ -1177,6 +1179,7 @@ pub const Func = struct {
         g.num_vregs = f.num_vregs;
         g.param_types = try g.alloc().dupe(Type, f.param_types);
         g.param_abi = try g.alloc().dupe(ArgAbi, f.param_abi);
+        g.vector_abi = f.vector_abi;
         g.ret_ty = f.ret_ty;
         g.ret2_ty = f.ret2_ty;
         g.sret_param = f.sret_param;
@@ -1266,6 +1269,7 @@ pub const Func = struct {
         } else if (f.ret_ty != .i64) try out.print(gpa, " -> {s}", .{@tagName(f.ret_ty)});
         if (f.sret_param) try out.appendSlice(gpa, " sret");
         try out.append(gpa, '\n');
+        if (f.vector_abi) try out.appendSlice(gpa, "vector_abi\n");
         for (f.slots.items) |s| try out.print(gpa, "slot {d} {d}\n", .{ s.size, s.@"align" });
         if (f.personality != no_sym) try out.print(gpa, "personality @{s}\n", .{f.symName(f.personality).name});
         for (f.blocks.items, 0..) |b, bi| {
@@ -1599,6 +1603,11 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             if (has_meta) f.param_abi = metas.items;
             continue;
         }
+        if (std.mem.eql(u8, first, "vector_abi") and cur == null) {
+            if (f.vector_abi or it.next() != null) return error.Syntax;
+            f.vector_abi = true;
+            continue;
+        }
         if (std.mem.eql(u8, first, "personality") and cur == null) {
             f.personality = try f.symbol(try parseSym(it.next()), false);
             if (it.next() != null) return error.Syntax;
@@ -1753,7 +1762,7 @@ pub fn interpret(f: *const Func, args: []const i64, max_steps: usize) !i64 {
 
 /// Interpreter with caller-owned scratch allocation, for embedding in foreign runtimes.
 pub fn interpretWithAllocator(gpa: std.mem.Allocator, f: *const Func, args: []const i64, max_steps: usize) !i64 {
-    if (f.hasArgAbi()) return error.Unsupported;
+    if (f.hasArgAbi() or f.vector_abi) return error.Unsupported;
     const regs = try gpa.alloc(Val, @max(f.num_vregs, 1));
     defer gpa.free(regs);
     @memset(regs, 0);
@@ -2780,6 +2789,34 @@ test "ir: optional narrow ABI metadata round trips and legacy syntax stays ident
     defer bad_sret.deinit();
     try t.expectError(error.BadWidth, bad_sret.verify());
     var bad_call = try parse(t.allocator, "func f 1 f32\ne:\n  v1 = call @x v0.u8\n  ret v1\n");
+    defer bad_call.deinit();
+    try t.expectError(error.TypeMismatch, bad_call.typeCheck(t.allocator));
+}
+
+test "ir: vector ABI is explicit, round trips, and preserves legacy refusals" {
+    const src = "func f 2 v2i64 v2i64 -> v2i64\nvector_abi\ne:\n  v2 = call.v2i64 @x v0 v1\n  ret v2\n";
+    var f = try parse(t.allocator, src);
+    defer f.deinit();
+    try f.verify();
+    const inferred = try f.typeCheck(t.allocator);
+    defer t.allocator.free(inferred);
+    try t.expectEqual(Type.v2i64, inferred[2]);
+    try t.expect(f.vector_abi and f.needsObject());
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(t.allocator);
+    try f.print(t.allocator, &out);
+    try t.expectEqualStrings(src, out.items);
+    var g = try f.lowerBlockParams(t.allocator);
+    defer g.deinit();
+    try t.expect(g.vector_abi);
+    try t.expectError(error.Unsupported, interpret(&f, &.{ 1, 2 }, 100));
+    var old = try parse(t.allocator, "func f 2 v2i64 v2i64 -> v2i64\ne:\n  v2 = call.v2i64 @x v0 v1\n  ret v2\n");
+    defer old.deinit();
+    try t.expectError(error.TypeMismatch, old.typeCheck(t.allocator));
+    var bad = try parse(t.allocator, "func f 1 v2i64 -> v2i64 i64\nvector_abi\ne:\n  v1 = const 1\n  ret2 v0 v1\n");
+    defer bad.deinit();
+    try t.expectError(error.TypeMismatch, bad.typeCheck(t.allocator));
+    var bad_call = try parse(t.allocator, "func f 1 v2i64\nvector_abi\ne:\n  v1, v2 = call.v2i64.i64 @x v0\n  ret v2\n");
     defer bad_call.deinit();
     try t.expectError(error.TypeMismatch, bad_call.typeCheck(t.allocator));
 }

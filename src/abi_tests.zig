@@ -551,6 +551,164 @@ test "abi: opt-in Apple packed narrow args with indirect target and sret" {
     }
 }
 
+const Q = @Vector(2, u64);
+fn addQ(a: Q, b: Q) callconv(.c) Q {
+    return a +% b;
+}
+
+test "abi: opt-in Apple 128-bit vector register calls and return" {
+    if (!can_run or builtin.cpu.arch != .aarch64 or !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    const a: Q = .{ 0xFEDCBA9876543210, 0x0102030405060708 };
+    const b: Q = .{ 0x1111111111111111, 0xF0E0D0C0B0A09080 };
+    for ([_]Spill{ .regs, .spill }) |sp| {
+        var f = try ir.parse(t.allocator,
+            \\func addq 2 v2i64 v2i64 -> v2i64
+            \\vector_abi
+            \\e:
+            \\  v2 = add.v2i64 v0 v1
+            \\  ret v2
+        );
+        defer f.deinit();
+        var cb = CodeBuffer.init(t.allocator);
+        defer cb.deinit();
+        const fun = try compileFor(&f, &cb, sp);
+        defer fun.release();
+        const p = fun.ptr(*const @TypeOf(addQ));
+        try t.expectEqual(addQ(a, b), p(a, b));
+        var caller = try parseWith(
+            \\func callq 3 i64 v2i64 v2i64 -> v2i64
+            \\vector_abi
+            \\e:
+            \\  v3 = call.v2i64 *v0 v1 v2
+            \\  v4 = call.v2i64 @0 v3 v1
+            \\  v5 = add.v2i64 v4 v2
+            \\  ret v5
+        , &.{@intFromPtr(&addQ)});
+        defer caller.deinit();
+        var ccb = CodeBuffer.init(t.allocator);
+        defer ccb.deinit();
+        const cf = try compileFor(&caller, &ccb, sp);
+        defer cf.release();
+        const q = cf.ptr(*const fn (usize, Q, Q) callconv(.c) Q);
+        const expected = addQ(addQ(addQ(a, b), a), b);
+        try t.expectEqual(expected, q(@intFromPtr(&addQ), a, b));
+        try t.expectEqual(expected, q(@intFromPtr(p), a, b));
+    }
+}
+
+test "abi: opt-in vector ABI refuses non-Apple and legacy targets" {
+    var f = try ir.parse(t.allocator, "func f 1 v2i64 -> v2i64\nvector_abi\ne:\n  ret v0\n");
+    defer f.deinit();
+    if (opts.aarch64) {
+        var cb = CodeBuffer.init(t.allocator);
+        defer cb.deinit();
+        try t.expectError(error.UnsupportedType, @import("aarch64/compiler.zig").compile(t.allocator, &f, &cb, .{ .apple = false }));
+    }
+    if (opts.x86_64) {
+        var cb = CodeBuffer.init(t.allocator);
+        defer cb.deinit();
+        try t.expectError(error.UnsupportedType, @import("x86_64/compiler.zig").compile(t.allocator, &f, &cb, .{}));
+    }
+}
+
+fn stackQ(a: Q, b: Q, c: Q, d: Q, e: Q, f: Q, g: Q, h: Q, x: f32, i: Q, k: u64) callconv(.c) Q {
+    const extra: Q = @splat(@as(u64, @intFromFloat(x)) +% k);
+    return a +% b +% c +% d +% e +% f +% g +% h +% i +% extra;
+}
+
+test "abi: opt-in Apple 128-bit vector stack alignment both directions" {
+    if (!can_run or builtin.cpu.arch != .aarch64 or !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    const a: Q = .{ 0xABCD0123456789EF, 3 };
+    const b: Q = .{ 2, 0xFEDCBA9876543210 };
+    const c: Q = .{ 3, 7 };
+    const d: Q = .{ 11, 13 };
+    const e: Q = .{ 17, 19 };
+    const f: Q = .{ 23, 29 };
+    const g: Q = .{ 31, 37 };
+    const h: Q = .{ 41, 43 };
+    const i: Q = .{ 47, 0x8765432101234567 };
+    const expected = stackQ(a, b, c, d, e, f, g, h, 9.5, i, 53);
+    for ([_]Spill{ .regs, .spill }) |sp| {
+        // The first eight vectors use v0..v7, f32 uses stack offset zero,
+        // then the ninth vector occupies a complete 16-byte slot at offset 16.
+        // The final GP argument independently uses x0.
+        var inp = try ir.parse(t.allocator,
+            \\func sumq 11 v2i64 v2i64 v2i64 v2i64 v2i64 v2i64 v2i64 v2i64 f32 v2i64 i64 -> v2i64
+            \\vector_abi
+            \\e:
+            \\  v11 = add.v2i64 v0 v1
+            \\  v12 = add.v2i64 v11 v2
+            \\  v13 = add.v2i64 v12 v3
+            \\  v14 = add.v2i64 v13 v4
+            \\  v15 = add.v2i64 v14 v5
+            \\  v16 = add.v2i64 v15 v6
+            \\  v17 = add.v2i64 v16 v7
+            \\  v18 = add.v2i64 v17 v9
+            \\  v19 = cvt.i64.f32 v8
+            \\  v20 = add v19 v10
+            \\  v21 = splat.v2i64 v20
+            \\  v22 = add.v2i64 v18 v21
+            \\  ret v22
+        );
+        defer inp.deinit();
+        var cb = CodeBuffer.init(t.allocator);
+        defer cb.deinit();
+        const fun = try compileFor(&inp, &cb, sp);
+        defer fun.release();
+        const p = fun.ptr(*const @TypeOf(stackQ));
+        try t.expectEqual(expected, p(a, b, c, d, e, f, g, h, 9.5, i, 53));
+        var caller = try parseWith(
+            \\func callq 11 v2i64 v2i64 v2i64 v2i64 v2i64 v2i64 v2i64 v2i64 f32 v2i64 i64 -> v2i64
+            \\vector_abi
+            \\e:
+            \\  v11 = call.v2i64 @0 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10
+            \\  ret v11
+        , &.{@intFromPtr(&stackQ)});
+        defer caller.deinit();
+        var ccb = CodeBuffer.init(t.allocator);
+        defer ccb.deinit();
+        const cf = try compileFor(&caller, &ccb, sp);
+        defer cf.release();
+        const q = cf.ptr(*const @TypeOf(stackQ));
+        try t.expectEqual(expected, q(a, b, c, d, e, f, g, h, 9.5, i, 53));
+    }
+}
+
+test "abi: opt-in Apple 128-bit vector existing integer and float lane types" {
+    if (!can_run or builtin.cpu.arch != .aarch64 or !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    inline for (.{
+        .{ @Vector(4, u32), "v4i32", .{ 0xFFFFFFFF, 7, 0x87654321, 11 }, .{ 2, 13, 17, 19 } },
+        .{ @Vector(4, f32), "v4f32", .{ 1.25, -2.5, 3.75, 12 }, .{ 7.5, 10, -0.75, 0.25 } },
+        .{ @Vector(2, f64), "v2f64", .{ 1.25, -3.5 }, .{ 7.75, -10.25 } },
+    }) |item| {
+        const V = item[0];
+        const Case = struct {
+            fn add(a: V, b: V) callconv(.c) V {
+                return if (@typeInfo(@typeInfo(V).vector.child) == .int) a +% b else a + b;
+            }
+        };
+        const a: V = item[2];
+        const b: V = item[3];
+        const ty = item[1];
+        for ([_]Spill{ .regs, .spill }) |sp| {
+            var f = try ir.parse(t.allocator, "func add 2 " ++ ty ++ " " ++ ty ++ " -> " ++ ty ++ "\nvector_abi\ne:\n  v2 = add." ++ ty ++ " v0 v1\n  ret v2\n");
+            defer f.deinit();
+            var cb = CodeBuffer.init(t.allocator);
+            defer cb.deinit();
+            const fun = try compileFor(&f, &cb, sp);
+            defer fun.release();
+            try t.expectEqual(Case.add(a, b), fun.ptr(*const @TypeOf(Case.add))(a, b));
+            var caller = try parseWith("func call 2 " ++ ty ++ " " ++ ty ++ " -> " ++ ty ++ "\nvector_abi\ne:\n  v2 = call." ++ ty ++ " @0 v0 v1\n  ret v2\n", &.{@intFromPtr(&Case.add)});
+            defer caller.deinit();
+            var ccb = CodeBuffer.init(t.allocator);
+            defer ccb.deinit();
+            const cf = try compileFor(&caller, &ccb, sp);
+            defer cf.release();
+            try t.expectEqual(Case.add(a, b), cf.ptr(*const @TypeOf(Case.add))(a, b));
+        }
+    }
+}
+
 test "abi: public integer lower entrypoints refuse narrow metadata before emission" {
     var f = try ir.parse(t.allocator, "func f 1 i64.s8\ne:\n  ret v0\n");
     defer f.deinit();
