@@ -478,3 +478,75 @@ test "abi: unsupported target refuses opt-in narrow metadata rather than silentl
         try t.expectError(error.UnsupportedType, @import("x86_64/compiler.zig").compile(t.allocator, &f, &cb, .{}));
     }
 }
+
+const PackedBig = extern struct { a: i64, b: i64, c: i64 };
+fn packedBig(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: u8, j: i16, k: u32) callconv(.c) PackedBig {
+    return .{ .a = a + b + c + d + e + f + g + h, .b = @as(i64, i) * 1000 + @as(i64, j), .c = k };
+}
+
+test "abi: opt-in Apple packed narrow args with indirect target and sret" {
+    if (!can_run or builtin.cpu.arch != .aarch64 or !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    for ([_]Spill{ .regs, .spill }) |sp| {
+        const expected = packedBig(1, 2, 3, 4, 5, 6, 7, 8, 165, -1234, 4275878553);
+        var g = try ir.parse(t.allocator,
+            \\func make 12 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64.u8 i64.s16 i64.u32 sret
+            \\e:
+            \\  v12 = add v1 v2
+            \\  v13 = add v12 v3
+            \\  v14 = add v13 v4
+            \\  v15 = add v14 v5
+            \\  v16 = add v15 v6
+            \\  v17 = add v16 v7
+            \\  v18 = add v17 v8
+            \\  store v0 0 v18
+            \\  v19 = const 1000
+            \\  v20 = mul v9 v19
+            \\  v21 = add v20 v10
+            \\  store v0 8 v21
+            \\  store v0 16 v11
+            \\  ret v0
+        );
+        defer g.deinit();
+        var gcb = CodeBuffer.init(t.allocator);
+        defer gcb.deinit();
+        const gf = try compileFor(&g, &gcb, sp);
+        defer gf.release();
+        const p = gf.ptr(*const @TypeOf(packedBig));
+        try t.expectEqual(expected, p(1, 2, 3, 4, 5, 6, 7, 8, 165, -1234, 4275878553));
+
+        // The indirect target is not in the call's metadata, while the sret
+        // pointer is metadata entry zero but consumes x8, not x0.
+        var f = try ir.parse(t.allocator,
+            \\func get 1
+            \\slot 24 8
+            \\e:
+            \\  v1 = slot 0
+            \\  v2 = const 1
+            \\  v3 = const 2
+            \\  v4 = const 3
+            \\  v5 = const 4
+            \\  v6 = const 5
+            \\  v7 = const 6
+            \\  v8 = const 7
+            \\  v9 = const 8
+            \\  v10 = const 421
+            \\  v11 = const 64302
+            \\  v12 = const 8570845849
+            \\  v13 = call *v0 sret v1 v2 v3 v4 v5 v6 v7 v8 v9 v10.u8 v11.s16 v12.u32
+            \\  v14 = load v1 0
+            \\  v15 = load v1 8
+            \\  v16 = load v1 16
+            \\  v17 = add v14 v15
+            \\  v18 = add v17 v16
+            \\  ret v18
+        );
+        defer f.deinit();
+        var cb = CodeBuffer.init(t.allocator);
+        defer cb.deinit();
+        const fun = try compileFor(&f, &cb, sp);
+        defer fun.release();
+        const q = fun.ptr(*const fn (usize) callconv(.c) i64);
+        try t.expectEqual(expected.a + expected.b + expected.c, q(@intFromPtr(&packedBig)));
+        try t.expectEqual(expected.a + expected.b + expected.c, q(@intFromPtr(p)));
+    }
+}
