@@ -38,10 +38,18 @@ pub fn isFp(tp: ir.Type) bool {
 /// Places arguments of types `tys` into `out` (`out.len >= tys.len`); returns the size of
 /// the stack argument area, not rounded to `stack_align`.
 pub fn place(conv: Conv, tys: []const ir.Type, out: []Place) u32 {
+    return placeWithArgAbi(conv, tys, &.{}, out);
+}
+
+/// Additive argument ABI metadata; empty uses the legacy scalar placement.
+/// On Apple AArch64 narrow GP values take their stated natural stack width.
+/// Callers must verify length and integer-only metadata before placement.
+pub fn placeWithArgAbi(conv: Conv, tys: []const ir.Type, metas: []const ir.ArgAbi, out: []Place) u32 {
+    std.debug.assert(metas.len == 0 or metas.len == tys.len);
     var ng: u8 = 0;
     var nf: u8 = 0;
     var off: u32 = 0;
-    for (tys, out[0..tys.len]) |tp, *p| {
+    for (tys, out[0..tys.len], 0..) |tp, *p, i| {
         if (isFp(tp) and nf < conv.fp) {
             p.* = .{ .fp = nf };
             nf += 1;
@@ -49,7 +57,10 @@ pub fn place(conv: Conv, tys: []const ir.Type, out: []Place) u32 {
             p.* = .{ .gp = ng };
             ng += 1;
         } else {
-            const size: u32 = if (conv.natural_stack) tp.size() else stack_slot;
+            const size: u32 = if (conv.natural_stack)
+                if (metas.len != 0 and metas[i].narrow()) metas[i].width.bytes() else tp.size()
+            else
+                stack_slot;
             off = std.mem.alignForward(u32, off, size);
             p.* = .{ .stack = off };
             off += size;
@@ -97,4 +108,20 @@ test "abi: pair results take the first registers of their classes" {
     try t.expectEqual([2]Place{ .{ .fp = 0 }, .{ .fp = 1 } }, results(.f64, .f32));
     try t.expectEqual([2]Place{ .{ .gp = 0 }, .{ .fp = 0 } }, results(.i64, .f64));
     try t.expectEqual([2]Place{ .{ .fp = 0 }, .{ .gp = 0 } }, results(.f32, .i64));
+}
+
+test "abi: opt-in packed integer widths leave legacy placements unchanged" {
+    const tys: [13]ir.Type = @splat(.i64);
+    const metas = [_]ir.ArgAbi{ .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{ .width = .w8 }, .{ .width = .w16, .signed = true }, .{ .width = .w8 }, .{ .width = .w32 }, .{} };
+    var old: [tys.len]Place = undefined;
+    var out: [tys.len]Place = undefined;
+    try t.expectEqual(@as(u32, 40), place(.apple_arm64, &tys, &old));
+    try t.expectEqual(@as(u32, 24), placeWithArgAbi(.apple_arm64, &tys, &metas, &out));
+    for (0..8) |i| try t.expectEqual(Place{ .gp = @intCast(i) }, out[i]);
+    for ([_]u32{ 0, 2, 4, 8, 16 }, out[8..]) |offset, actual| try t.expectEqual(Place{ .stack = offset }, actual);
+    try t.expectEqual(@as(u32, 40), placeWithArgAbi(.apple_arm64, &tys, &.{}, &out));
+    try t.expectEqual(old, out);
+    // The lower-level layout API retains ordinary AAPCS64 slot placement.
+    try t.expectEqual(@as(u32, 40), placeWithArgAbi(.aapcs64, &tys, &metas, &out));
+    try t.expectEqual(old, out);
 }

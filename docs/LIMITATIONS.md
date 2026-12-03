@@ -43,7 +43,7 @@ This page lists what is not covered. What exists is in [ROADMAP.md](ROADMAP.md) 
 - `jit_runtime.add` fills the unused tail of the executable mapping with traps, so a stray jump past the code faults instead of running garbage.
 - x86-64 `CallConv.sysv` / `.win64` / `.host`: argument, return and callee-saved registers, Win64 shadow space. `prolog(saved, locals)` / `epilog(saved, adj)` build an rbp frame keeping rsp 16-byte aligned.
 - x86-64 `cc.stackArg(i)`: `[rbp + 16 + shadow + 8*(i - nregs)]` for stack-passed integer arguments (SysV and Win64).
-- AArch64 `prolog(saved, locals)` / `epilog(saved, n)`: `stp x29, x30` frame, callee-saved registers (`CallConv.callee_saved`, x19..x28) pushed in `stp` pairs, up to 4080 bytes of locals. `CallConv.args` (x0..x7) and `CallConv.stackArgOffset(i)` (offset from x29, 8-byte slots; Apple's packing of sub-8-byte stack args is not modeled).
+- AArch64 `prolog(saved, locals)` / `epilog(saved, n)`: `stp x29, x30` frame, callee-saved registers (`CallConv.callee_saved`, x19..x28) pushed in `stp` pairs, up to 4080 bytes of locals. `CallConv.args` (x0..x7) and `CallConv.stackArgOffset(i)` (offset from x29, 8-byte slots; this legacy helper remains unchanged). The optional typed compiler `ArgAbi` metadata models packed narrow integer stack widths on Apple AArch64; other targets refuse that metadata. See [OBJECT_FILES.md](OBJECT_FILES.md).
 
 ## Buffer limits
 

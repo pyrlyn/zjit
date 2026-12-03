@@ -156,6 +156,10 @@ pub const enc = struct {
             else => unreachable,
         };
     }
+    /// Sign/zero extend the low bits of an incoming/outgoing narrow GP argument.
+    pub fn extendArg(a: ir.ArgAbi, d: u5, n: u5) u32 {
+        return @as(u32, if (a.signed) 0x93400000 else 0xD3400000) | u(a.width.bytes() * 8 - 1) << 10 | u(n) << 5 | d;
+    }
     pub const movz: u32 = 0xD2800000;
     pub const movn: u32 = 0x92800000;
     pub const movk: u32 = 0xF2800000;
@@ -1337,7 +1341,7 @@ const fp_args = 8;
 /// A call with a float argument or result, or an object-code call (indirect callee, pair
 /// result, indirect result): its arguments are placed by `abi.place` (`callPlaces`).
 fn typedCall(types: []const ir.Type, x: anytype) bool {
-    if (x.ret_ty != .i64 or x.extended()) return true;
+    if (x.ret_ty != .i64 or x.extended() or x.arg_abi.len != 0) return true;
     for (x.args) |v| if (rc.classOf(types[v]) == .fp) return true;
     return false;
 }
@@ -1354,7 +1358,8 @@ fn callPlaces(cv: abi.Conv, types: []const ir.Type, x: anytype, places: *[ir.max
     for (ps, 0..) |v, i| tys[i] = types[v];
     const first: usize = @intFromBool(x.sret);
     if (x.sret) places[0] = .{ .gp = s2 };
-    return abi.place(cv, tys[first..ps.len], places[first..]);
+    const metas = if (x.arg_abi.len == 0) x.arg_abi else x.arg_abi[first..];
+    return abi.placeWithArgAbi(cv, tys[first..ps.len], metas, places[first..]);
 }
 
 /// Places the parameters of `f` (`places.len == f.params`), as `callPlaces`.
@@ -1363,7 +1368,8 @@ fn paramPlaces(cv: abi.Conv, f: *const ir.Func, places: []abi.Place) void {
     for (0..f.params) |i| tys[i] = f.paramType(i);
     const first: usize = @intFromBool(f.sret_param);
     if (f.sret_param) places[0] = .{ .gp = s2 };
-    _ = abi.place(cv, tys[first..f.params], places[first..]);
+    const metas = if (f.param_abi.len == 0) f.param_abi else f.param_abi[first..];
+    _ = abi.placeWithArgAbi(cv, tys[first..f.params], metas, places[first..]);
 }
 
 const insn_bytes = 4;
@@ -1387,6 +1393,7 @@ fn callSite(gpa: std.mem.Allocator, u: *unwind.Info, f: *const ir.Func, x: anyty
 const typed_call_words = 16;
 
 pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: Options) !Stats {
+    if (!opts.apple and f0.hasArgAbi()) return error.UnsupportedType;
     var scratch_bytes: [2048]u8 = undefined;
     var temp_alloc = @import("../core/scratch.zig").Scratch.init(&scratch_bytes, backing);
     const gpa = temp_alloc.allocator();
@@ -1673,7 +1680,14 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
             .gp => |q0| {
                 const q: u5 = if (q0 == s2) s1 else @intCast(q0);
                 switch (res.locs[i]) {
-                    .stack => |k| try e.mem(false, .x, q, spr, e.gslot(k)),
+                    .stack => |k| {
+                        const meta = f.paramAbi(i);
+                        const r = if (meta.narrow()) r: {
+                            try e.w(enc.extendArg(meta, s0, q));
+                            break :r s0;
+                        } else q;
+                        try e.mem(false, .x, r, spr, e.gslot(k));
+                    },
                     .reg => |r| {
                         md[nm] = @intCast(r);
                         ms[nm] = q;
@@ -1686,6 +1700,12 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
         };
         try e.parallelMove(md[0..nm], ms[0..nm]);
         try e.fparallelMove(fd[0..nfm], fsr[0..nfm]);
+        // The source registers may overlap other parameter destinations; normalize
+        // only after all parallel moves. Spilled GP values were normalized above.
+        for (pplace, 0..) |p, i| if (p == .gp and f.paramAbi(i).narrow() and res.locs[i] == .reg) {
+            const r: u5 = @intCast(res.locs[i].reg);
+            try e.w(enc.extendArg(f.paramAbi(i), r, r));
+        };
         // Stack parameters, above the frame record (or at sp in a frameless function).
         const base: u5 = if (frameless) spr else 29;
         const above: i64 = if (frameless) 0 else 16;
@@ -1701,13 +1721,17 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                     },
                     .none => {},
                 }
-            } else switch (res.locs[i]) {
-                .reg => |r| try e.mem(true, .x, @intCast(r), base, off),
-                .stack => |k| {
-                    try e.mem(true, .x, s0, base, off);
-                    try e.mem(false, .x, s0, spr, e.gslot(k));
-                },
-                .none => {},
+            } else {
+                const meta = f.paramAbi(i);
+                const kind = enc.memOfWidth(meta.width, meta.signed);
+                switch (res.locs[i]) {
+                    .reg => |r| try e.mem(true, kind, @intCast(r), base, off),
+                    .stack => |k| {
+                        try e.mem(true, kind, s0, base, off);
+                        try e.mem(false, .x, s0, spr, e.gslot(k));
+                    },
+                    .none => {},
+                }
             }
         };
     }
@@ -1884,7 +1908,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                     var places: [ir.max_args]abi.Place = undefined;
                     _ = callPlaces(cv, types, x, &places);
                     const ps = x.params();
-                    for (ps, places[0..ps.len]) |v, p| if (p == .stack) {
+                    for (ps, places[0..ps.len], 0..) |v, p, i| if (p == .stack) {
                         if (rc.classOf(types[v]) == .fp) {
                             const r = try e.fget(v, fs0);
                             if (types[v] == .f32) try e.mem(false, .s, r, spr, p.stack) else try e.mem(false, .d, r, spr, p.stack);
@@ -1894,7 +1918,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                                 try e.movImm(s0, @bitCast(k));
                                 break :blk s0;
                             } else try e.get(v, s0, true);
-                            try e.mem(false, .x, r, spr, p.stack);
+                            try e.mem(false, enc.memOfWidth(x.argAbi(i).width, false), r, spr, p.stack);
                         }
                     };
                     if (x.indirect) {
@@ -1907,6 +1931,10 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                         }
                     }
                     try e.regMoves(cs, ps, places[0..ps.len], .cheap);
+                    for (places[0..ps.len], 0..) |p, i| if (p == .gp and x.argAbi(i).narrow()) {
+                        const r: u5 = @intCast(p.gp);
+                        try e.w(enc.extendArg(x.argAbi(i), r, r));
+                    };
                     const c0 = if (can_track) a.buf.offset() else 0;
                     if (x.indirect) try e.w(enc.blr(s1)) else if (x.tls) try e.tlsAccess(opts.apple, x.sym) else try e.callTarget(x);
                     if (uw) |u| try callSite(backing, u, f, x, c0 - fstart, a.buf.offset() - fstart);

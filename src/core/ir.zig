@@ -64,6 +64,8 @@
 //! live into them (values that cross into a pad go through frame slots; `checkPads`).
 //! Typed calls and signatures pass arguments that do not fit the argument registers on the
 //! stack (C rules: 8-byte slots; Apple AArch64 packs f32 into 4 bytes).
+//! Optional Apple AArch64 narrow GP ABI metadata: `func f 2 i64.s8 i64.u16`,
+//! `vD = call @f vA.s8 vB.u16`; vregs remain i64. Empty metadata is the legacy ABI.
 //!   vD = load.<u8|s8|u16|s16|u32|s32> vA <disp>    narrow loads, zero- or sign-extended to i64
 //!   store.<i8|i16|i32> vA <disp> vB                narrow stores (the low bits of vB)
 const std = @import("std");
@@ -135,6 +137,18 @@ pub const Width = enum(u8) {
         return @as(u8, 1) << @intCast(@backingInt(w));
     }
 };
+/// Optional scalar argument ABI metadata. The virtual register remains i64; on Apple
+/// AArch64, a narrow argument uses its natural stack width and is normalized to i64
+/// when entering the callee. Empty metadata retains the original ABI exactly.
+pub const ArgAbi = struct {
+    width: Width = .w64,
+    signed: bool = false,
+
+    pub fn narrow(a: ArgAbi) bool {
+        return a.width != .w64;
+    }
+};
+
 /// A frame slot (`slot` op): `size` bytes at an address aligned to `align` (at most
 /// `max_slot_align`).
 pub const Slot = struct { size: u32, @"align": u32 };
@@ -209,6 +223,9 @@ pub const Op = union(enum) {
         dst: VReg,
         addr: usize,
         args: []const VReg,
+        /// Empty for the legacy ABI; otherwise one entry per `params()` (not
+        /// the indirect target; an sret pointer must have default metadata).
+        arg_abi: []const ArgAbi = &.{},
         sym: u32 = no_sym,
         ret_ty: Type = .i64,
         indirect: bool = false,
@@ -226,6 +243,9 @@ pub const Op = union(enum) {
         /// The arguments proper: `args` without an indirect callee.
         pub fn params(c: @This()) []const VReg {
             return c.args[@intFromBool(c.indirect)..];
+        }
+        pub fn argAbi(c: @This(), i: usize) ArgAbi {
+            return if (i < c.arg_abi.len) c.arg_abi[i] else .{};
         }
         /// Uses the object-code extensions (indirect callee, pair result, indirect result).
         pub fn extended(c: @This()) bool {
@@ -465,6 +485,8 @@ pub const Func = struct {
     blocks: std.ArrayList(Block) = .empty,
     /// Types of the parameters (empty: all i64) and of the result (`ret`).
     param_types: []const Type = &.{},
+    /// Empty for the legacy ABI; otherwise one entry per parameter, including sret.
+    param_abi: []const ArgAbi = &.{},
     ret_ty: Type = .i64,
     /// Second result type: the function returns pairs (`ret2`).
     ret2_ty: ?Type = null,
@@ -500,6 +522,19 @@ pub const Func = struct {
     pub fn paramType(f: *const Func, i: usize) Type {
         return if (i < f.param_types.len) f.param_types[i] else .i64;
     }
+    pub fn paramAbi(f: *const Func, i: usize) ArgAbi {
+        return if (i < f.param_abi.len) f.param_abi[i] else .{};
+    }
+
+    /// True if this function explicitly requests the new argument ABI metadata.
+    pub fn hasArgAbi(f: *const Func) bool {
+        for (f.param_abi) |a| if (a.narrow()) return true;
+        for (f.blocks.items) |b| for (b.ops.items) |o| if (o == .call) {
+            for (o.call.arg_abi) |a| if (a.narrow()) return true;
+        };
+        return false;
+    }
+
     /// Declares a frame slot, returns its index.
     pub fn addSlot(f: *Func, s: Slot) !u32 {
         try f.slots.append(f.alloc(), s);
@@ -536,11 +571,11 @@ pub const Func = struct {
         // Source positions name ops: passes that move ops would invalidate them.
         if (f.locs.items.len != 0) return true;
         if (f.ret_ty != .i64 or f.slots.items.len != 0 or f.symbols.items.len != 0) return true;
-        if (f.ret2_ty != null or f.sret_param or f.personality != no_sym) return true;
+        if (f.ret2_ty != null or f.sret_param or f.personality != no_sym or f.param_abi.len != 0) return true;
         for (f.param_types) |pt| if (pt != .i64) return true;
         for (f.blocks.items) |b| for (b.ops.items) |o| switch (o) {
             .slot, .addr, .landingpad => return true,
-            .call => |x| if (x.sym != no_sym or x.ret_ty != .i64 or x.extended() or x.unwind != no_block) return true,
+            .call => |x| if (x.sym != no_sym or x.ret_ty != .i64 or x.extended() or x.unwind != no_block or x.arg_abi.len != 0) return true,
             .load => |x| if (x.width != .w64) return true,
             .store => |x| if (x.width != .w64) return true,
             .ret2 => return true,
@@ -621,6 +656,9 @@ pub const Func = struct {
                 if (x.dst2 != no_vreg and (x.dst2 >= n or x.dst2 == x.dst)) return error.BadVReg;
                 // The callee address and the indirect-result address are operands.
                 if (x.args.len < @as(usize, @intFromBool(x.indirect)) + @intFromBool(x.sret)) return error.ArgCountMismatch;
+                if (x.arg_abi.len != 0 and x.arg_abi.len != x.params().len) return error.ArgCountMismatch;
+                if (x.sret and x.argAbi(0).narrow()) return error.BadWidth;
+                for (x.arg_abi) |a| if (a.signed and !a.narrow()) return error.BadWidth;
                 if (x.unwind != no_block and x.unwind >= fb.len) return error.BadBlock;
                 if (x.tls) {
                     if (x.args.len != 0 or x.indirect or x.sret or x.dst2 != no_vreg) return error.ArgCountMismatch;
@@ -668,6 +706,9 @@ pub const Func = struct {
         for (f.blocks.items) |b| for (b.params) |p| if (p >= n) return error.BadVReg;
         if (f.params > n and f.params > 0) return error.BadVReg;
         if (f.param_types.len != 0 and f.param_types.len != f.params) return error.ArgCountMismatch;
+        if (f.param_abi.len != 0 and f.param_abi.len != f.params) return error.ArgCountMismatch;
+        if (f.sret_param and f.paramAbi(0).narrow()) return error.BadWidth;
+        for (f.param_abi, 0..) |a, i| if ((a.signed and !a.narrow()) or (a.narrow() and f.paramType(i) != .i64)) return error.BadWidth;
         if (f.sret_param and (f.params == 0 or f.paramType(0) != .i64)) return error.ArgCountMismatch;
         var total: u64 = 0;
         for (f.slots.items) |s| {
@@ -1093,10 +1134,14 @@ pub const Func = struct {
             out[i] = t_ orelse .i64; // never defined: reads as i64 0
             if (need) |want| if (out[i] != want) return error.TypeMismatch;
         }
+        for (f.param_abi, 0..) |a, i| if (a.narrow() and f.paramType(i) != .i64) return error.TypeMismatch;
         for (f.param_types) |pt| if (pt.isVector()) return error.TypeMismatch;
         if (f.ret_ty.isVector() or (f.ret2_ty orelse Type.i64).isVector()) return error.TypeMismatch;
         for (f.blocks.items) |b| for (b.ops.items) |o| switch (o) {
-            .call => |x| for (x.args) |arg| if (out[arg].isVector()) return error.TypeMismatch,
+            .call => |x| {
+                for (x.args) |arg| if (out[arg].isVector()) return error.TypeMismatch;
+                for (x.params(), 0..) |arg, i| if (x.argAbi(i).narrow() and out[arg] != .i64) return error.TypeMismatch;
+            },
             else => {},
         };
         return out;
@@ -1131,6 +1176,7 @@ pub const Func = struct {
         g.params = f.params;
         g.num_vregs = f.num_vregs;
         g.param_types = try g.alloc().dupe(Type, f.param_types);
+        g.param_abi = try g.alloc().dupe(ArgAbi, f.param_abi);
         g.ret_ty = f.ret_ty;
         g.ret2_ty = f.ret2_ty;
         g.sret_param = f.sret_param;
@@ -1184,6 +1230,11 @@ pub const Func = struct {
                     const el = try Edge.split(g, f, x.@"else", x.else_args);
                     try g.emit(blk, .{ .cbr = .{ .cond = x.cond, .a = x.a, .b = x.b, .then = th, .@"else" = el } });
                 },
+                .call => |x| {
+                    var call = x;
+                    call.arg_abi = try g.alloc().dupe(ArgAbi, x.arg_abi);
+                    try g.emit(blk, .{ .call = call });
+                },
                 else => try g.emit(blk, o),
             }
         }
@@ -1204,7 +1255,12 @@ pub const Func = struct {
     pub fn print(f: *const Func, gpa: std.mem.Allocator, out: *std.ArrayList(u8)) !void {
         // (A function built without a name still prints as text that parses.)
         try out.print(gpa, "func {s} {d}", .{ if (f.name.len == 0) "_" else f.name, f.params });
-        for (f.param_types) |pt| try out.print(gpa, " {s}", .{@tagName(pt)});
+        if (f.param_abi.len != 0) {
+            for (0..f.params) |i| {
+                const a = f.paramAbi(i);
+                try out.print(gpa, " {s}{s}", .{ @tagName(f.paramType(i)), loadSuffix(a.width, a.signed) });
+            }
+        } else for (f.param_types) |pt| try out.print(gpa, " {s}", .{@tagName(pt)});
         if (f.ret2_ty) |r2| {
             try out.print(gpa, " -> {s} {s}", .{ @tagName(f.ret_ty), @tagName(r2) });
         } else if (f.ret_ty != .i64) try out.print(gpa, " -> {s}", .{@tagName(f.ret_ty)});
@@ -1268,7 +1324,10 @@ pub const Func = struct {
                             try out.print(gpa, "*v{d}", .{x.args[0]})
                         else if (x.sym == no_sym) try out.print(gpa, "0x{x}", .{x.addr}) else try out.print(gpa, "@{s}", .{f.symName(x.sym).name});
                         if (x.sret) try out.appendSlice(gpa, " sret");
-                        for (x.params()) |a| try out.print(gpa, " v{d}", .{a});
+                        for (x.params(), 0..) |a, i| {
+                            const meta = x.argAbi(i);
+                            try out.print(gpa, " v{d}{s}", .{ a, loadSuffix(meta.width, meta.signed) });
+                        }
                         if (x.unwind != no_block) try out.print(gpa, " unwind {s}", .{f.blockName(x.unwind)});
                     },
                     .landingpad => |x| try out.print(gpa, "v{d} = landingpad{s}", .{ x.dst, if (x.catch_all) ".catch" else "" }),
@@ -1315,6 +1374,12 @@ fn parseLoadWidth(s: []const u8) ?struct { Width, bool } {
     for (names, 0..) |nm, i| if (std.mem.eql(u8, s, nm)) return .{ @fromBackingInt(@intCast(i / 2)), i % 2 == 1 };
     return null;
 }
+fn parseArgAbi(s: []const u8) ParseError!ArgAbi {
+    if (s.len == 0) return .{};
+    const width, const signed = parseLoadWidth(s) orelse return error.Syntax;
+    return .{ .width = width, .signed = signed };
+}
+
 fn parseStoreWidth(s: []const u8) ?Width {
     const names = [_][]const u8{ "i8", "i16", "i32" };
     for (names, 0..) |nm, i| if (std.mem.eql(u8, s, nm)) return @fromBackingInt(@intCast(i));
@@ -1344,6 +1409,8 @@ fn parseCall(f: *Func, names: *const std.StringHashMapUnmanaged(u32), dst: VReg,
     if ((dst2 != no_vreg) != (r2.len != 0)) return error.Syntax;
     const tok = it.next() orelse return error.Syntax;
     var args: std.ArrayList(VReg) = .empty;
+    var metas: std.ArrayList(ArgAbi) = .empty;
+    var has_meta = false;
     if (tok.len != 0 and tok[0] == '@') {
         c.sym = try f.symbol(tok[1..], false);
     } else if (tok.len != 0 and tok[0] == '*') {
@@ -1359,9 +1426,18 @@ fn parseCall(f: *Func, names: *const std.StringHashMapUnmanaged(u32), dst: VReg,
             c.unwind = names.get(it.next() orelse return error.Syntax) orelse return error.UnknownLabel;
             break;
         }
-        try args.append(f.alloc(), try parseVReg(a));
+        const reg, const suffix = splitMn(a);
+        const meta = try parseArgAbi(suffix);
+        try args.append(f.alloc(), try parseVReg(reg));
+        if (meta.narrow() and !has_meta) {
+            // No allocation or metadata copy for legacy text calls.
+            for (0..args.items.len - 1 - @intFromBool(c.indirect)) |_| try metas.append(f.alloc(), .{});
+            has_meta = true;
+        }
+        if (has_meta) try metas.append(f.alloc(), meta);
     }
     c.args = args.items;
+    if (has_meta) c.arg_abi = metas.items;
     return .{ .call = c };
 }
 
@@ -1491,6 +1567,8 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             if (f.params > max_text_vregs) return error.Overflow;
             f.num_vregs = @max(f.num_vregs, f.params);
             var pts: std.ArrayList(Type) = .empty;
+            var metas: std.ArrayList(ArgAbi) = .empty;
+            var has_meta = false;
             var arrow = false;
             while (it.next()) |tok| {
                 if (std.mem.eql(u8, tok, "sret")) {
@@ -1505,10 +1583,20 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
                     };
                 } else if (arrow or f.sret_param) {
                     return error.Syntax;
-                } else try pts.append(f.alloc(), try parseType(tok));
+                } else {
+                    const ty, const suffix = splitMn(tok);
+                    const meta = try parseArgAbi(suffix);
+                    try pts.append(f.alloc(), try parseType(ty));
+                    if (meta.narrow() and !has_meta) {
+                        for (0..pts.items.len - 1) |_| try metas.append(f.alloc(), .{});
+                        has_meta = true;
+                    }
+                    if (has_meta) try metas.append(f.alloc(), meta);
+                }
             }
             if (pts.items.len != 0 and pts.items.len != f.params) return error.Syntax;
             f.param_types = pts.items;
+            if (has_meta) f.param_abi = metas.items;
             continue;
         }
         if (std.mem.eql(u8, first, "personality") and cur == null) {
@@ -1665,6 +1753,7 @@ pub fn interpret(f: *const Func, args: []const i64, max_steps: usize) !i64 {
 
 /// Interpreter with caller-owned scratch allocation, for embedding in foreign runtimes.
 pub fn interpretWithAllocator(gpa: std.mem.Allocator, f: *const Func, args: []const i64, max_steps: usize) !i64 {
+    if (f.hasArgAbi()) return error.Unsupported;
     const regs = try gpa.alloc(Val, @max(f.num_vregs, 1));
     defer gpa.free(regs);
     @memset(regs, 0);
@@ -2645,4 +2734,52 @@ test "ir: source positions - text, verify, block parameter lowering" {
     try t.expectError(error.BadLoc, h.verify());
     try t.expectError(error.Syntax, parse(t.allocator, "func f 1\ne:\n  loc a.rs 3\n  ret v0\n"));
     try t.expectError(error.Syntax, parse(t.allocator, "func f 1\ne:\n  loc \"a.rs\" 3 4 5\n  ret v0\n"));
+}
+
+test "ir: optional narrow ABI metadata round trips and legacy syntax stays identical" {
+    const src =
+        \\func f 3 i64.s8 f32 i64.u16
+        \\e:
+        \\  v3 = call @callee v0.s8 v1 v2.u16
+        \\  ret v3
+        \\
+    ;
+    var f = try parse(t.allocator, src);
+    defer f.deinit();
+    try f.verify();
+    const types = try f.typeCheck(t.allocator);
+    defer t.allocator.free(types);
+    try t.expectEqual(Type.i64, types[0]);
+    try t.expectEqual(ArgAbi{ .width = .w8, .signed = true }, f.paramAbi(0));
+    try t.expectEqual(ArgAbi{ .width = .w16 }, f.blocks.items[0].ops.items[0].call.argAbi(2));
+    try t.expect(f.hasArgAbi() and f.needsObject());
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(t.allocator);
+    try f.print(t.allocator, &out);
+    try t.expectEqualStrings(src, out.items);
+    var g = try f.lowerBlockParams(t.allocator);
+    defer g.deinit();
+    try t.expectEqual(f.paramAbi(0), g.paramAbi(0));
+    try t.expectEqual(f.blocks.items[0].ops.items[0].call.argAbi(2), g.blocks.items[0].ops.items[0].call.argAbi(2));
+    try t.expectError(error.Unsupported, interpret(&f, &.{ 1, 2, 3 }, 100));
+
+    const legacy = "func old 2\ne:\n  v2 = call 0x1234 v0 v1\n  ret v2\n";
+    var old = try parse(t.allocator, legacy);
+    defer old.deinit();
+    try t.expect(!old.hasArgAbi());
+    try t.expectEqual(@as(usize, 0), old.param_abi.len);
+    try t.expectEqual(@as(usize, 0), old.blocks.items[0].ops.items[0].call.arg_abi.len);
+    out.clearRetainingCapacity();
+    try old.print(t.allocator, &out);
+    try t.expectEqualStrings(legacy, out.items);
+
+    var bad = try parse(t.allocator, "func f 1 f32.s8 -> f32\ne:\n  ret v0\n");
+    defer bad.deinit();
+    try t.expectError(error.BadWidth, bad.verify());
+    var bad_sret = try parse(t.allocator, "func f 1 i64.u8 sret\ne:\n  ret v0\n");
+    defer bad_sret.deinit();
+    try t.expectError(error.BadWidth, bad_sret.verify());
+    var bad_call = try parse(t.allocator, "func f 1 f32\ne:\n  v1 = call @x v0.u8\n  ret v1\n");
+    defer bad_call.deinit();
+    try t.expectError(error.TypeMismatch, bad_call.typeCheck(t.allocator));
 }
