@@ -609,6 +609,16 @@ test "abi: opt-in vector ABI refuses non-Apple and legacy targets" {
         defer cb.deinit();
         try t.expectError(error.UnsupportedType, @import("x86_64/compiler.zig").compile(t.allocator, &f, &cb, .{}));
     }
+    if (opts.x86_64) {
+        var b = @import("x86/builder.zig").Builder.init(t.allocator);
+        defer b.deinit();
+        try t.expectError(error.UnsupportedType, @import("x86/compiler.zig").lower(t.allocator, &f, &b, .{}));
+        try t.expectEqual(@as(usize, 0), b.count());
+    }
+    var cb = CodeBuffer.init(t.allocator);
+    defer cb.deinit();
+    try t.expectError(error.UnsupportedType, @import("riscv/compiler.zig").lower(t.allocator, &f, @import("riscv/assembler.zig").Assembler.init(&cb), .{}));
+    try t.expectEqual(@as(usize, 0), cb.offset());
 }
 
 fn stackQ(a: Q, b: Q, c: Q, d: Q, e: Q, f: Q, g: Q, h: Q, x: f32, i: Q, k: u64) callconv(.c) Q {
