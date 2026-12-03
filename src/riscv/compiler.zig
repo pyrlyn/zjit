@@ -9,9 +9,14 @@
 //! - frame: `Assembler.prolog(used callee-saved, out + slots)`: outgoing stack arguments at
 //!   [sp + 8i], spill slot k at [sp + out + 8k] (sp never moves inside the body);
 //!   one shared epilog label;
-//! - RISC-V is three-address, so `dst = a op b` needs no two-address fix-up;
-//! - conditional branches use `bFar` (inverted branch over `jal`, +-1 MiB), so block layout
-//!   never overflows the 12-bit branch range; le/gt/ule/ugt swap the operands;
+//! - RISC-V is three-address, so `dst = a op b` needs no two-address fix-up: a result is
+//!   computed in its own register, t1 only stands in for a spilled destination;
+//! - blocks are laid out in IR order: no jump to the next block, a `cbr` whose `then` is the
+//!   next block branches on the inverted condition to `else`, a `ret` in the last block falls
+//!   into the epilog;
+//! - conditional branches use `bAny`: one `b<cond>` to a block already emitted within +-4 KiB,
+//!   else `bFar` (inverted branch over `jal`, +-1 MiB), so block layout never overflows the
+//!   12-bit branch range; le/gt/ule/ugt swap the operands;
 //! - parameters and call arguments past a7 use 8-byte stack slots (up to `ir.max_args`);
 //!   incoming ones are read at [s0 + 8i] (the caller's sp);
 //! - `sdiv`/`srem` by zero follow the hardware (-1 / dividend); the IR leaves them undefined.
@@ -84,7 +89,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
     const out: u32 = std.mem.alignForward(u32, 8 * out_args, 16);
 
     // ---- register allocation input ----
-    const rcfg: ra.Config = .{ .allocatable = opts.allocatable, .callee_saved = callee_saved & opts.allocatable };
+    const rcfg: ra.Config = .{ .allocatable = opts.allocatable, .callee_saved = callee_saved & opts.allocatable, .weighted = true };
     var res = try rc.allocateClass(gpa, f, null, .gp, false, rcfg);
     defer res.deinit(gpa);
 
@@ -106,20 +111,29 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
     const L = struct {
         locs: []const ra.Loc,
         out: u32,
+        /// s0 - sp in the body.
+        frame: i64,
         inline fn reg(r: u8) X {
             return @fromBackingInt(@intCast(r));
         }
-        /// `ld`/`sd` of `rt` at frame slot `k`, sp-relative. Past the signed 12-bit offset
-        /// range the address `sp + offset` is built in t0 (never allocated).
+        /// `ld`/`sd` of `rt` at frame slot `k`: sp-relative, or s0-relative for the slots within
+        /// the signed 12-bit offset range of the frame's top only. Between the two the upper
+        /// offset bits go through t0 (never allocated) and the low 12 into the access itself.
         inline fn slotAccess(s: @This(), as: anytype, load: bool, rt: X, k: u32) !void {
             const off: i64 = @as(i64, s.out) + 8 * @as(i64, k);
             var base: X = sp;
             var o = off;
             if (off > 2047) {
-                try as.li(.t0, off);
-                try as.add(.t0, sp, .t0);
-                base = .t0;
-                o = 0;
+                if (off - s.frame >= -2048) {
+                    base = .s0;
+                    o = off - s.frame;
+                } else {
+                    const hi = (off + 0x800) >> 12; // < 2^19: `locals` is bounded above
+                    try as.lui(.t0, @intCast(hi));
+                    try as.add(.t0, sp, .t0);
+                    base = .t0;
+                    o = off - (hi << 12);
+                }
             }
             return if (load) as.ld(rt, o, base) else as.sd(rt, o, base);
         }
@@ -135,6 +149,14 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                     try as.li(scratch, 0);
                     break :blk scratch;
                 },
+            };
+        }
+        /// Register to compute the definition of `v` in: its own, or `s0` for a spilled one
+        /// (then stored by `put`).
+        inline fn dst(s: @This(), v: ir.VReg) X {
+            return switch (s.locs[v]) {
+                .reg => |r| reg(r),
+                else => s0,
             };
         }
         inline fn put(s: @This(), as: anytype, v: ir.VReg, src: X) !void {
@@ -153,8 +175,6 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
             return .{ s1, 0 };
         }
     };
-    const ctx: L = .{ .locs = res.locs, .out = out };
-
     // ---- prolog ----
     // Up to 1920 bytes of locals `prolog` allocates the whole frame with one `addi` (12-bit
     // immediates); a larger area is subtracted here, and the epilog resets sp from s0.
@@ -165,6 +185,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
         try a.li(.t0, big_locals);
         try a.sub(sp, sp, .t0);
     }
+    const ctx: L = .{ .locs = res.locs, .out = out, .frame = @as(i64, n) + (if (big) big_locals else 0) };
     for (0..f.params) |i| {
         if (i < CC.args.len) {
             try ctx.put(a, @intCast(i), CC.args[i]);
@@ -207,26 +228,28 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
             .arith => |c| {
                 const ra_ = try ctx.get(a, c.a, s0);
                 const rb = try ctx.get(a, c.b, s1);
+                const rd = ctx.dst(c.dst);
                 switch (c.op) {
-                    .add => try a.add(s0, ra_, rb),
-                    .sub => try a.sub(s0, ra_, rb),
-                    .mul => try a.mul(s0, ra_, rb),
-                    .@"and" => try a.@"and"(s0, ra_, rb),
-                    .@"or" => try a.@"or"(s0, ra_, rb),
-                    .xor => try a.xor(s0, ra_, rb),
+                    .add => try a.add(rd, ra_, rb),
+                    .sub => try a.sub(rd, ra_, rb),
+                    .mul => try a.mul(rd, ra_, rb),
+                    .@"and" => try a.@"and"(rd, ra_, rb),
+                    .@"or" => try a.@"or"(rd, ra_, rb),
+                    .xor => try a.xor(rd, ra_, rb),
                     // sll/srl/sra take the count mod 64, like the IR
-                    .shl => try a.sll(s0, ra_, rb),
-                    .shr => try a.srl(s0, ra_, rb),
-                    .sar => try a.sra(s0, ra_, rb),
-                    .sdiv => try a.div(s0, ra_, rb),
-                    .srem => try a.rem(s0, ra_, rb),
+                    .shl => try a.sll(rd, ra_, rb),
+                    .shr => try a.srl(rd, ra_, rb),
+                    .sar => try a.sra(rd, ra_, rb),
+                    .sdiv => try a.div(rd, ra_, rb),
+                    .srem => try a.rem(rd, ra_, rb),
                 }
-                try ctx.put(a, c.dst, s0);
+                try ctx.put(a, c.dst, rd);
             },
             .load => |c| {
                 const m = try L.addr(a, try ctx.get(a, c.base, s1), c.disp);
-                try a.ld(s0, m[1], m[0]);
-                try ctx.put(a, c.dst, s0);
+                const rd = ctx.dst(c.dst);
+                try a.ld(rd, m[1], m[0]);
+                try ctx.put(a, c.dst, rd);
             },
             .store => |c| {
                 const v = try ctx.get(a, c.src, s0);
@@ -244,30 +267,34 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                 try ctx.put(a, c.dst, CC.ret);
             },
             .bra, .cbra => unreachable, // removed by lowerBlockParams
-            .br => |tg| try a.j(labels[tg]),
-            .cbr => |c| {
+            .br => |tg| if (tg != bi + 1) try a.j(labels[tg]),
+            .cbr => |c| if (c.then == c.@"else") {
+                if (c.then != bi + 1) try a.j(labels[c.then]);
+            } else {
                 const x = try ctx.get(a, c.a, s0);
                 const y = try ctx.get(a, c.b, s1);
-                const tg = labels[c.then];
-                switch (c.cond) {
-                    .eq => try a.bFar(.eq, x, y, tg),
-                    .ne => try a.bFar(.ne, x, y, tg),
-                    .lt => try a.bFar(.lt, x, y, tg),
-                    .ge => try a.bFar(.ge, x, y, tg),
-                    .le => try a.bFar(.ge, y, x, tg),
-                    .gt => try a.bFar(.lt, y, x, tg),
-                    .ult => try a.bFar(.ltu, x, y, tg),
-                    .uge => try a.bFar(.geu, x, y, tg),
-                    .ule => try a.bFar(.geu, y, x, tg),
-                    .ugt => try a.bFar(.ltu, y, x, tg),
+                // Branch to `else` on the inverted condition when `then` is the next block.
+                const flip = c.then == bi + 1;
+                const tg = labels[if (flip) c.@"else" else c.then];
+                switch (if (flip) c.cond.invert() else c.cond) {
+                    .eq => try a.bAny(.eq, x, y, tg),
+                    .ne => try a.bAny(.ne, x, y, tg),
+                    .lt => try a.bAny(.lt, x, y, tg),
+                    .ge => try a.bAny(.ge, x, y, tg),
+                    .le => try a.bAny(.ge, y, x, tg),
+                    .gt => try a.bAny(.lt, y, x, tg),
+                    .ult => try a.bAny(.ltu, x, y, tg),
+                    .uge => try a.bAny(.geu, x, y, tg),
+                    .ule => try a.bAny(.geu, y, x, tg),
+                    .ugt => try a.bAny(.ltu, y, x, tg),
                 }
-                try a.j(labels[c.@"else"]);
+                if (!flip and c.@"else" != bi + 1) try a.j(labels[c.@"else"]);
             },
             .fconst, .typed, .fcmp, .cvt, .splat, .extract => unreachable, // rejected by isIntOnly
             .ret => |v| {
                 const r = try ctx.get(a, v, s0);
                 if (r != CC.ret) try a.mv(CC.ret, r);
-                try a.j(epilog);
+                if (bi + 1 != f.blocks.items.len) try a.j(epilog);
             },
         };
     }
@@ -345,14 +372,18 @@ test "riscv64 compiler: frames past the 12-bit sp offsets" {
         defer cb.deinit();
         const st = try compile(t.allocator, &f, &cb, .{ .allocatable = bit(.s1) });
         try t.expect(st.slots * 8 > 2047);
-        // Large frames: `sub sp, sp, t0` in the prolog, slots past 2047 via `add t0, sp, t0`.
+        // Large frames: `sub sp, sp, t0` in the prolog; slots past 2047 from sp are read from
+        // s0 at the top of the frame (`ld _, -x(s0)`), and via `add t0, sp, t0` only in between.
         var have_sub = false;
         var have_add = false;
+        var have_fp = false;
         for (std.mem.bytesAsSlice(u32, cb.code()[0 .. cb.code().len / 4 * 4])) |w| {
             have_sub = have_sub or w == 0x40510133;
             have_add = have_add or w == 0x005102B3;
+            have_fp = have_fp or w & 0x800FF07F == 0x80043003;
         }
-        try t.expect(have_sub and have_add);
+        try t.expect(have_sub and have_fp);
+        try t.expectEqual(st.slots * 8 > 2047 + 2048, have_add);
         if (!can_run) continue;
         for ([_]i64{ 1, 3 }) |x| try t.expectEqual(try ir.interpret(&f, &.{x}, 1_000_000), try run(&f, .{ .allocatable = bit(.s1) }, &.{x}));
     }
@@ -503,6 +534,46 @@ test "riscv64 compiler: differential vs interpreter on random programs" {
         const want = try ir.interpret(&f, &args, 1 << 16);
         try t.expectEqual(want, try run(&f, .{}, &args));
         try t.expectEqual(want, try run(&f, .{ .allocatable = bit(.t3) | bit(.s1) }, &args));
+    }
+}
+
+test "riscv64 compiler: loops and blocks in layout order match the interpreter" {
+    // `body` instructions per iteration: the back edge is one `b<cond>` while the loop head
+    // is within +-4 KiB of it and an inverted branch over `jal` past that.
+    var short: usize = 0;
+    for ([_]u32{ 1, 1200 }) |body| {
+        var src: std.ArrayList(u8) = .empty;
+        defer src.deinit(t.allocator);
+        try src.appendSlice(t.allocator, "func f 2\ne:\n  v2 = const 0\n  br loop\nloop:\n");
+        for (0..body) |_| try src.appendSlice(t.allocator, "  v2 = add v2 v0\n");
+        try src.appendSlice(t.allocator,
+            \\  v0 = sub v0 v1
+            \\  cbr gt v0 v1 loop split
+            \\split:
+            \\  cbr lt v2 v1 small big
+            \\small:
+            \\  v2 = add v2 v1
+            \\  br done
+            \\big:
+            \\  v2 = sub v2 v1
+            \\  br done
+            \\done:
+            \\  ret v2
+            \\
+        );
+        var f = try ir.parse(t.allocator, src.items);
+        defer f.deinit();
+        var cb = CodeBuffer.init(t.allocator);
+        defer cb.deinit();
+        _ = try compile(t.allocator, &f, &cb, .{});
+        if (body == 1) short = cb.code().len;
+        // The long loop differs by its extra `add`s and the `jal` of the far back edge.
+        try t.expectEqual(short + 4 * (body - 1 + @intFromBool(body > 1)), cb.code().len);
+        if (!can_run) continue;
+        for ([_][2]i64{ .{ 10, 1 }, .{ 100, 3 }, .{ 5, 7 }, .{ -4, 2 } }) |x| {
+            try t.expectEqual(try ir.interpret(&f, &x, 1 << 20), try run(&f, .{}, &x));
+            try t.expectEqual(try ir.interpret(&f, &x, 1 << 20), try run(&f, .{ .allocatable = bit(.s1) }, &x));
+        }
     }
 }
 

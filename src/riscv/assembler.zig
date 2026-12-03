@@ -691,6 +691,17 @@ pub fn AssemblerT(comptime opts: Options) type {
             try a.bind(skip);
         }
 
+        /// Conditional branch with ±1 MiB reach in the shortest form known when it is emitted:
+        /// one `b<cond>` to a label already bound within ±4 KiB (a backward branch), else `bFar`.
+        pub fn bAny(a: Self, c: Cond, rs1: X, rs2: X, l: Label) Error!void {
+            if (!a.buf.isValidLabel(l)) return error.InvalidLabel;
+            if (a.buf.labelOffset(l)) |target| {
+                const d: i64 = @as(i64, target) - a.buf.offset();
+                if (d >= -(1 << 12) and d < (1 << 12)) return a.b(c, rs1, rs2, l);
+            }
+            return a.bFar(c, rs1, rs2, l);
+        }
+
         fn branchTo(a: Self, w: u32, comptime kind: core.FixupKind, l: Label) Error!void {
             if (!a.buf.isValidLabel(l)) return error.InvalidLabel;
             const at = a.buf.offset();

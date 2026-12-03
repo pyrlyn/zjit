@@ -1003,7 +1003,7 @@ const Loop = struct {
             a.rel = mirror(cond);
             a.x_is_a = false;
         } else return false;
-        if (a.cd.exit_idx == 0) a.rel = negate(a.rel); // the loop continues on `else`
+        if (a.cd.exit_idx == 0) a.rel = a.rel.invert(); // the loop continues on `else`
         switch (a.rel) {
             .lt, .ult, .le, .ule, .ne => {},
             else => return false,
@@ -1055,21 +1055,6 @@ fn mirror(cc: ir.CondCode) ir.CondCode {
         .ule => .uge,
         .uge => .ule,
         .eq, .ne => cc,
-    };
-}
-
-fn negate(cc: ir.CondCode) ir.CondCode {
-    return switch (cc) {
-        .eq => .ne,
-        .ne => .eq,
-        .lt => .ge,
-        .ge => .lt,
-        .le => .gt,
-        .gt => .le,
-        .ult => .uge,
-        .uge => .ult,
-        .ule => .ugt,
-        .ugt => .ule,
     };
 }
 
@@ -1653,8 +1638,8 @@ const Gen = struct {
         switch (g.r.uintLessThan(u8, 4)) {
             0 => try g.line("cbr {t} v{d} v{d} {s} {s}", .{ cont, x, n, in, ex }),
             1 => try g.line("cbr {t} v{d} v{d} {s} {s}", .{ mirror(cont), n, x, in, ex }),
-            2 => try g.line("cbr {t} v{d} v{d} {s} {s}", .{ negate(cont), x, n, ex, in }),
-            else => try g.line("cbr {t} v{d} v{d} {s} {s}", .{ negate(mirror(cont)), n, x, ex, in }),
+            2 => try g.line("cbr {t} v{d} v{d} {s} {s}", .{ cont.invert(), x, n, ex, in }),
+            else => try g.line("cbr {t} v{d} v{d} {s} {s}", .{ mirror(cont).invert(), n, x, ex, in }),
         }
     }
 };

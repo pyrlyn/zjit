@@ -120,6 +120,9 @@ register class (`src/core/reg_classes.zig`: GP and FP/vector).
   `Config.algo = .graph`.
 - Opt-in `Config.hints` (preferred registers, two-address operands) and `Config.clobbers`
   (instructions such as `idiv` that overwrite registers).
+- Opt-in `Config.weighted` (used by the x86-64, AArch64 and RV64 Compilers): spilling by
+  occurrence count instead of furthest end, splitting around a call only when cheaper than a
+  spill, caller-saved registers taken first.
 - `verify` checks that no two overlapping intervals share a register; it runs in the tests, with a
   random-program fuzz test.
 
