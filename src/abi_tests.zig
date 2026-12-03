@@ -550,3 +550,19 @@ test "abi: opt-in Apple packed narrow args with indirect target and sret" {
         try t.expectEqual(expected.a + expected.b + expected.c, q(@intFromPtr(p)));
     }
 }
+
+test "abi: public integer lower entrypoints refuse narrow metadata before emission" {
+    var f = try ir.parse(t.allocator, "func f 1 i64.s8\ne:\n  ret v0\n");
+    defer f.deinit();
+    if (opts.x86_64) {
+        var b = @import("x86/builder.zig").Builder.init(t.allocator);
+        defer b.deinit();
+        try t.expectError(error.UnsupportedType, @import("x86/compiler.zig").lower(t.allocator, &f, &b, .{}));
+        try t.expectEqual(@as(usize, 0), b.count());
+    }
+    var cb = CodeBuffer.init(t.allocator);
+    defer cb.deinit();
+    const assembler = @import("riscv/assembler.zig").Assembler.init(&cb);
+    try t.expectError(error.UnsupportedType, @import("riscv/compiler.zig").lower(t.allocator, &f, assembler, .{}));
+    try t.expectEqual(@as(usize, 0), cb.offset());
+}
