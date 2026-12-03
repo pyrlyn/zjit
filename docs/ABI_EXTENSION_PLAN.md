@@ -58,7 +58,10 @@ Implement in independent steps:
    for the four existing 128-bit vector types. The independent Zig C-convention
    oracle covers all four existing types, full 128-bit result payloads,
    register pressure and a ninth vector after a spilled f32 with exact
-   16-byte stack alignment and a separate GP argument. Pair/aggregate and
+   16-byte stack alignment and a separate GP argument. `test-objects` also
+   links and runs a native Apple ARM64 Mach-O object against a C
+   `vector_size(16)` oracle in both directions, including a real external
+   relocation, ninth vector and values live across the call. Pair/aggregate and
    sret-vector combinations remain refused; other targets and engines also
    refuse the opt-in. These are standalone ZJIT capabilities, not yet ZRust
    integration or support for new lane representations.

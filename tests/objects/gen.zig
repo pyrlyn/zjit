@@ -151,6 +151,43 @@ const funcs = [_]struct { name: []const u8, src: []const u8, binding: object.Bin
     },
 };
 
+/// Explicit Apple ARM64 vector ABI is not emitted for legacy targets.
+const vector_funcs = [_]struct { name: []const u8, src: []const u8 }{
+    .{ .name = "vector_add", .src =
+    \\func vector_add 2 v2i64 v2i64 -> v2i64
+    \\vector_abi
+    \\e:
+    \\  v2 = add.v2i64 v0 v1
+    \\  ret v2
+    },
+    .{ .name = "vector_stack", .src =
+    \\func vector_stack 11 v2i64 v2i64 v2i64 v2i64 v2i64 v2i64 v2i64 v2i64 f32 v2i64 i64 -> v2i64
+    \\vector_abi
+    \\e:
+    \\  v11 = add.v2i64 v0 v1
+    \\  v12 = add.v2i64 v11 v2
+    \\  v13 = add.v2i64 v12 v3
+    \\  v14 = add.v2i64 v13 v4
+    \\  v15 = add.v2i64 v14 v5
+    \\  v16 = add.v2i64 v15 v6
+    \\  v17 = add.v2i64 v16 v7
+    \\  v18 = add.v2i64 v17 v9
+    \\  v19 = cvt.i64.f32 v8
+    \\  v20 = add v19 v10
+    \\  v21 = splat.v2i64 v20
+    \\  v22 = add.v2i64 v18 v21
+    \\  ret v22
+    },
+    .{ .name = "vector_call", .src =
+    \\func vector_call 11 v2i64 v2i64 v2i64 v2i64 v2i64 v2i64 v2i64 v2i64 f32 v2i64 i64 -> v2i64
+    \\vector_abi
+    \\e:
+    \\  v11 = call.v2i64 @vector_stock v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10
+    \\  v12 = add.v2i64 v11 v0
+    \\  ret v12
+    },
+};
+
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
@@ -171,6 +208,11 @@ pub fn main(init: std.process.Init) !void {
         };
         try m.addFunc(gpa, &f, try m.symbol(fd.name), fd.binding);
     }
+    if (target.format == .macho and target.arch == .aarch64) for (vector_funcs) |fd| {
+        var f = try ir.parse(gpa, fd.src);
+        defer f.deinit();
+        try m.addFunc(gpa, &f, try m.symbol(fd.name), .global);
+    };
     const msg = try m.symbol("msg");
     try m.addData(msg, .local, .rodata, "hello from zjit\x00", 1, &.{});
     try m.addData(try m.symbol("table"), .local, .data, &.{ 1, 40, 3, 4 }, 4, &.{});
