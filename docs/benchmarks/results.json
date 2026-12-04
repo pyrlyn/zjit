@@ -1,16 +1,20 @@
 {
-  "commit": "e47aa89",
+  "commit": "2428dab",
   "asmjit_commit": "0464e1c",
-  "date": "2026-12-02",
+  "date": "2026-12-04",
   "runs": 9,
   "iters": 5000,
   "machine": {
-    "kernel": "7.0.0-28-generic",
-    "arch": "aarch64",
+    "kernel": "6.18.64",
+    "arch": "x86_64",
     "cpus": 2,
+    "label": "Linux x86-64 cloud VM, CPU affinity",
+    "jobs": 2,
     "zig": "0.17.0",
-    "cxx": "c++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
-    "cmake": "cmake version 4.2.3"
+    "cxx": "c++ (Debian 14.2.0-19) 14.2.0",
+    "cmake": "cmake version 4.5.1",
+    "ninja": "1.13.2.git.kitware.jobserver-pipe-1",
+    "gnu_time": "time (GNU Time) UNKNOWN"
   },
   "output_identical": {
     "straight": true,
@@ -20,18 +24,1423 @@
     "avx": true,
     "avx512": true
   },
+  "validate_output_identical": {
+    "straight": true,
+    "calls": true,
+    "loops": true,
+    "mem": true,
+    "avx": true,
+    "avx512": true
+  },
+  "run_samples": {
+    "asmjit": {
+      "rows": [
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 11.05,
+            "min_ns_per_instr": 9.93,
+            "p50_ns": 15713.0,
+            "p99_ns": 66771.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 12.06,
+            "min_ns_per_instr": 10.48,
+            "p50_ns": 13490.0,
+            "p99_ns": 72189.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 15.83,
+            "min_ns_per_instr": 14.14,
+            "p50_ns": 18207.0,
+            "p99_ns": 74693.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 14.33,
+            "min_ns_per_instr": 12.0,
+            "p50_ns": 18538.0,
+            "p99_ns": 88804.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 12.55,
+            "min_ns_per_instr": 11.25,
+            "p50_ns": 17336.0,
+            "p99_ns": 75263.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 15.39,
+            "min_ns_per_instr": 13.94,
+            "p50_ns": 21583.0,
+            "p99_ns": 76656.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 10.62,
+            "min_ns_per_instr": 9.96,
+            "p50_ns": 15714.0,
+            "p99_ns": 30005.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 11.01,
+            "min_ns_per_instr": 10.5,
+            "p50_ns": 13541.0,
+            "p99_ns": 28352.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 14.87,
+            "min_ns_per_instr": 14.14,
+            "p50_ns": 18217.0,
+            "p99_ns": 36144.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 12.79,
+            "min_ns_per_instr": 12.09,
+            "p50_ns": 19028.0,
+            "p99_ns": 34962.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 11.78,
+            "min_ns_per_instr": 11.27,
+            "p50_ns": 17366.0,
+            "p99_ns": 34142.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 13.29,
+            "min_ns_per_instr": 12.48,
+            "p50_ns": 19329.0,
+            "p99_ns": 41001.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 11.08,
+            "min_ns_per_instr": 9.87,
+            "p50_ns": 15674.0,
+            "p99_ns": 34843.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 11.8,
+            "min_ns_per_instr": 10.49,
+            "p50_ns": 13520.0,
+            "p99_ns": 29204.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 15.87,
+            "min_ns_per_instr": 14.17,
+            "p50_ns": 18237.0,
+            "p99_ns": 36134.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 13.78,
+            "min_ns_per_instr": 12.03,
+            "p50_ns": 18578.0,
+            "p99_ns": 48353.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 12.4,
+            "min_ns_per_instr": 11.27,
+            "p50_ns": 17376.0,
+            "p99_ns": 67882.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 12.91,
+            "min_ns_per_instr": 12.23,
+            "p50_ns": 18868.0,
+            "p99_ns": 48763.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 11.57,
+            "min_ns_per_instr": 9.98,
+            "p50_ns": 15724.0,
+            "p99_ns": 85429.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 12.22,
+            "min_ns_per_instr": 10.5,
+            "p50_ns": 13500.0,
+            "p99_ns": 80452.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 15.66,
+            "min_ns_per_instr": 14.16,
+            "p50_ns": 18248.0,
+            "p99_ns": 67522.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 13.95,
+            "min_ns_per_instr": 12.01,
+            "p50_ns": 18548.0,
+            "p99_ns": 85049.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 12.52,
+            "min_ns_per_instr": 11.25,
+            "p50_ns": 17327.0,
+            "p99_ns": 48203.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 19.19,
+            "min_ns_per_instr": 12.24,
+            "p50_ns": 18899.0,
+            "p99_ns": 129836.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 10.85,
+            "min_ns_per_instr": 9.96,
+            "p50_ns": 15703.0,
+            "p99_ns": 55674.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 11.74,
+            "min_ns_per_instr": 10.48,
+            "p50_ns": 13481.0,
+            "p99_ns": 59390.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 15.57,
+            "min_ns_per_instr": 14.16,
+            "p50_ns": 18237.0,
+            "p99_ns": 65159.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 12.94,
+            "min_ns_per_instr": 12.05,
+            "p50_ns": 18618.0,
+            "p99_ns": 59610.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 11.98,
+            "min_ns_per_instr": 11.27,
+            "p50_ns": 17406.0,
+            "p99_ns": 44738.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 13.54,
+            "min_ns_per_instr": 12.47,
+            "p50_ns": 19369.0,
+            "p99_ns": 60842.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 12.98,
+            "min_ns_per_instr": 9.91,
+            "p50_ns": 15763.0,
+            "p99_ns": 95143.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 12.78,
+            "min_ns_per_instr": 10.5,
+            "p50_ns": 13531.0,
+            "p99_ns": 68694.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 16.01,
+            "min_ns_per_instr": 14.14,
+            "p50_ns": 18218.0,
+            "p99_ns": 78108.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 16.77,
+            "min_ns_per_instr": 12.0,
+            "p50_ns": 18578.0,
+            "p99_ns": 94493.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 12.02,
+            "min_ns_per_instr": 11.25,
+            "p50_ns": 17336.0,
+            "p99_ns": 43836.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 12.87,
+            "min_ns_per_instr": 12.22,
+            "p50_ns": 18868.0,
+            "p99_ns": 41753.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 10.66,
+            "min_ns_per_instr": 9.97,
+            "p50_ns": 15734.0,
+            "p99_ns": 43415.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 11.23,
+            "min_ns_per_instr": 10.5,
+            "p50_ns": 13520.0,
+            "p99_ns": 34933.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 15.07,
+            "min_ns_per_instr": 14.21,
+            "p50_ns": 18308.0,
+            "p99_ns": 45959.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 12.66,
+            "min_ns_per_instr": 12.0,
+            "p50_ns": 18558.0,
+            "p99_ns": 40431.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 11.77,
+            "min_ns_per_instr": 11.25,
+            "p50_ns": 17337.0,
+            "p99_ns": 34853.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 13.01,
+            "min_ns_per_instr": 12.24,
+            "p50_ns": 18888.0,
+            "p99_ns": 49414.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 10.61,
+            "min_ns_per_instr": 9.97,
+            "p50_ns": 15763.0,
+            "p99_ns": 37697.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 10.9,
+            "min_ns_per_instr": 10.5,
+            "p50_ns": 13500.0,
+            "p99_ns": 28523.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 18.09,
+            "min_ns_per_instr": 14.14,
+            "p50_ns": 18227.0,
+            "p99_ns": 92720.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 13.88,
+            "min_ns_per_instr": 12.01,
+            "p50_ns": 18578.0,
+            "p99_ns": 72739.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 12.28,
+            "min_ns_per_instr": 11.25,
+            "p50_ns": 17327.0,
+            "p99_ns": 63576.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 13.22,
+            "min_ns_per_instr": 12.22,
+            "p50_ns": 18868.0,
+            "p99_ns": 61272.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 10.95,
+            "min_ns_per_instr": 9.98,
+            "p50_ns": 15754.0,
+            "p99_ns": 57797.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 11.43,
+            "min_ns_per_instr": 10.49,
+            "p50_ns": 13501.0,
+            "p99_ns": 44758.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 16.3,
+            "min_ns_per_instr": 14.32,
+            "p50_ns": 18538.0,
+            "p99_ns": 75624.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 13.43,
+            "min_ns_per_instr": 12.01,
+            "p50_ns": 18548.0,
+            "p99_ns": 70697.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 12.66,
+            "min_ns_per_instr": 11.24,
+            "p50_ns": 17327.0,
+            "p99_ns": 66120.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 13.64,
+            "min_ns_per_instr": 12.24,
+            "p50_ns": 18888.0,
+            "p99_ns": 70906.0
+          }
+        }
+      ],
+      "rss_kib": [
+        1932,
+        1940,
+        1944,
+        1928,
+        1936,
+        1944,
+        1936,
+        1944,
+        1944
+      ]
+    },
+    "zjit": {
+      "rows": [
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 1.86,
+            "min_ns_per_instr": 1.65,
+            "p50_ns": 2594.0,
+            "p99_ns": 5098.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 1.57,
+            "min_ns_per_instr": 1.43,
+            "p50_ns": 1923.0,
+            "p99_ns": 2024.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 2.12,
+            "min_ns_per_instr": 1.98,
+            "p50_ns": 2544.0,
+            "p99_ns": 4516.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 0.91,
+            "min_ns_per_instr": 0.79,
+            "p50_ns": 1292.0,
+            "p99_ns": 1362.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 11.6,
+            "min_ns_per_instr": 10.45,
+            "p50_ns": 16104.0,
+            "p99_ns": 67732.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 12.57,
+            "min_ns_per_instr": 11.27,
+            "p50_ns": 17387.0,
+            "p99_ns": 63867.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 1.74,
+            "min_ns_per_instr": 1.65,
+            "p50_ns": 2603.0,
+            "p99_ns": 2624.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 1.57,
+            "min_ns_per_instr": 1.43,
+            "p50_ns": 1963.0,
+            "p99_ns": 2063.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 2.65,
+            "min_ns_per_instr": 1.98,
+            "p50_ns": 2564.0,
+            "p99_ns": 17897.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 1.48,
+            "min_ns_per_instr": 0.87,
+            "p50_ns": 1522.0,
+            "p99_ns": 14722.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 13.96,
+            "min_ns_per_instr": 10.46,
+            "p50_ns": 17406.0,
+            "p99_ns": 85669.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 11.75,
+            "min_ns_per_instr": 11.32,
+            "p50_ns": 17506.0,
+            "p99_ns": 32099.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 1.86,
+            "min_ns_per_instr": 1.65,
+            "p50_ns": 2594.0,
+            "p99_ns": 5108.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 1.93,
+            "min_ns_per_instr": 1.43,
+            "p50_ns": 1863.0,
+            "p99_ns": 4798.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 2.12,
+            "min_ns_per_instr": 1.98,
+            "p50_ns": 2554.0,
+            "p99_ns": 4127.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 0.94,
+            "min_ns_per_instr": 0.8,
+            "p50_ns": 1252.0,
+            "p99_ns": 2403.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 11.85,
+            "min_ns_per_instr": 10.5,
+            "p50_ns": 16194.0,
+            "p99_ns": 69886.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 12.68,
+            "min_ns_per_instr": 11.3,
+            "p50_ns": 17417.0,
+            "p99_ns": 75674.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 2.71,
+            "min_ns_per_instr": 1.65,
+            "p50_ns": 2594.0,
+            "p99_ns": 6940.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 1.63,
+            "min_ns_per_instr": 1.45,
+            "p50_ns": 1963.0,
+            "p99_ns": 2834.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 2.08,
+            "min_ns_per_instr": 1.98,
+            "p50_ns": 2554.0,
+            "p99_ns": 2674.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 1.17,
+            "min_ns_per_instr": 0.92,
+            "p50_ns": 1713.0,
+            "p99_ns": 2484.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 11.15,
+            "min_ns_per_instr": 10.48,
+            "p50_ns": 16405.0,
+            "p99_ns": 35293.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 12.2,
+            "min_ns_per_instr": 11.31,
+            "p50_ns": 17456.0,
+            "p99_ns": 59060.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 1.83,
+            "min_ns_per_instr": 1.65,
+            "p50_ns": 2594.0,
+            "p99_ns": 4988.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 1.76,
+            "min_ns_per_instr": 1.42,
+            "p50_ns": 1943.0,
+            "p99_ns": 4136.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 2.38,
+            "min_ns_per_instr": 1.98,
+            "p50_ns": 2554.0,
+            "p99_ns": 6460.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 0.95,
+            "min_ns_per_instr": 0.79,
+            "p50_ns": 1232.0,
+            "p99_ns": 2404.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 12.07,
+            "min_ns_per_instr": 10.44,
+            "p50_ns": 16095.0,
+            "p99_ns": 72961.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 12.73,
+            "min_ns_per_instr": 11.28,
+            "p50_ns": 17396.0,
+            "p99_ns": 70937.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 1.77,
+            "min_ns_per_instr": 1.65,
+            "p50_ns": 2594.0,
+            "p99_ns": 4417.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 1.57,
+            "min_ns_per_instr": 1.42,
+            "p50_ns": 1933.0,
+            "p99_ns": 2044.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 2.11,
+            "min_ns_per_instr": 1.98,
+            "p50_ns": 2554.0,
+            "p99_ns": 2584.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 0.9,
+            "min_ns_per_instr": 0.79,
+            "p50_ns": 1232.0,
+            "p99_ns": 2304.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 11.04,
+            "min_ns_per_instr": 10.44,
+            "p50_ns": 16085.0,
+            "p99_ns": 37456.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 11.84,
+            "min_ns_per_instr": 11.29,
+            "p50_ns": 17396.0,
+            "p99_ns": 37687.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 1.74,
+            "min_ns_per_instr": 1.65,
+            "p50_ns": 2603.0,
+            "p99_ns": 2714.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 1.57,
+            "min_ns_per_instr": 1.43,
+            "p50_ns": 1913.0,
+            "p99_ns": 2043.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 2.36,
+            "min_ns_per_instr": 2.16,
+            "p50_ns": 2915.0,
+            "p99_ns": 3235.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 1.13,
+            "min_ns_per_instr": 0.92,
+            "p50_ns": 1722.0,
+            "p99_ns": 1903.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 11.02,
+            "min_ns_per_instr": 10.45,
+            "p50_ns": 16094.0,
+            "p99_ns": 38308.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 11.85,
+            "min_ns_per_instr": 11.28,
+            "p50_ns": 17397.0,
+            "p99_ns": 40170.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 2.2,
+            "min_ns_per_instr": 1.65,
+            "p50_ns": 2594.0,
+            "p99_ns": 21994.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 2.05,
+            "min_ns_per_instr": 1.43,
+            "p50_ns": 1993.0,
+            "p99_ns": 4978.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 2.36,
+            "min_ns_per_instr": 1.98,
+            "p50_ns": 2554.0,
+            "p99_ns": 4627.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 0.87,
+            "min_ns_per_instr": 0.79,
+            "p50_ns": 1232.0,
+            "p99_ns": 2253.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 12.5,
+            "min_ns_per_instr": 10.46,
+            "p50_ns": 16124.0,
+            "p99_ns": 74733.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 12.39,
+            "min_ns_per_instr": 11.32,
+            "p50_ns": 17466.0,
+            "p99_ns": 66701.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 1.7,
+            "min_ns_per_instr": 1.65,
+            "p50_ns": 2614.0,
+            "p99_ns": 2644.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 1.72,
+            "min_ns_per_instr": 1.43,
+            "p50_ns": 1923.0,
+            "p99_ns": 3546.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 2.15,
+            "min_ns_per_instr": 1.98,
+            "p50_ns": 2554.0,
+            "p99_ns": 4036.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 0.9,
+            "min_ns_per_instr": 0.79,
+            "p50_ns": 1252.0,
+            "p99_ns": 2314.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 11.48,
+            "min_ns_per_instr": 10.45,
+            "p50_ns": 16104.0,
+            "p99_ns": 63606.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 12.96,
+            "min_ns_per_instr": 11.29,
+            "p50_ns": 17406.0,
+            "p99_ns": 70336.0
+          }
+        }
+      ],
+      "rss_kib": [
+        1608,
+        1612,
+        1612,
+        1612,
+        1612,
+        1612,
+        1612,
+        1612,
+        1612
+      ]
+    },
+    "zjit_validate": {
+      "rows": [
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 5.69,
+            "min_ns_per_instr": 3.77,
+            "p50_ns": 5969.0,
+            "p99_ns": 23776.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 2.8,
+            "min_ns_per_instr": 2.34,
+            "p50_ns": 3024.0,
+            "p99_ns": 15023.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 4.58,
+            "min_ns_per_instr": 3.95,
+            "p50_ns": 5088.0,
+            "p99_ns": 17036.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 2.62,
+            "min_ns_per_instr": 2.24,
+            "p50_ns": 3465.0,
+            "p99_ns": 6710.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 12.52,
+            "min_ns_per_instr": 10.58,
+            "p50_ns": 16295.0,
+            "p99_ns": 70887.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 13.62,
+            "min_ns_per_instr": 11.23,
+            "p50_ns": 17326.0,
+            "p99_ns": 71959.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 4.0,
+            "min_ns_per_instr": 3.77,
+            "p50_ns": 5969.0,
+            "p99_ns": 11718.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 2.46,
+            "min_ns_per_instr": 2.35,
+            "p50_ns": 3055.0,
+            "p99_ns": 4467.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 4.12,
+            "min_ns_per_instr": 3.96,
+            "p50_ns": 5088.0,
+            "p99_ns": 5989.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 2.4,
+            "min_ns_per_instr": 2.26,
+            "p50_ns": 3596.0,
+            "p99_ns": 3816.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 11.04,
+            "min_ns_per_instr": 10.59,
+            "p50_ns": 16555.0,
+            "p99_ns": 30686.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 11.73,
+            "min_ns_per_instr": 11.27,
+            "p50_ns": 17426.0,
+            "p99_ns": 33160.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 4.17,
+            "min_ns_per_instr": 3.79,
+            "p50_ns": 5989.0,
+            "p99_ns": 19730.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 2.53,
+            "min_ns_per_instr": 2.34,
+            "p50_ns": 3015.0,
+            "p99_ns": 5759.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 4.16,
+            "min_ns_per_instr": 3.96,
+            "p50_ns": 5108.0,
+            "p99_ns": 7581.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 2.34,
+            "min_ns_per_instr": 2.23,
+            "p50_ns": 3465.0,
+            "p99_ns": 3586.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 11.35,
+            "min_ns_per_instr": 10.53,
+            "p50_ns": 16234.0,
+            "p99_ns": 57387.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 11.9,
+            "min_ns_per_instr": 11.23,
+            "p50_ns": 17326.0,
+            "p99_ns": 43366.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 4.62,
+            "min_ns_per_instr": 3.77,
+            "p50_ns": 5979.0,
+            "p99_ns": 31227.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 2.84,
+            "min_ns_per_instr": 2.34,
+            "p50_ns": 3015.0,
+            "p99_ns": 5919.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 5.26,
+            "min_ns_per_instr": 3.96,
+            "p50_ns": 5118.0,
+            "p99_ns": 29614.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 2.59,
+            "min_ns_per_instr": 2.24,
+            "p50_ns": 3465.0,
+            "p99_ns": 15854.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 11.77,
+            "min_ns_per_instr": 10.53,
+            "p50_ns": 16225.0,
+            "p99_ns": 61613.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 12.38,
+            "min_ns_per_instr": 11.23,
+            "p50_ns": 17316.0,
+            "p99_ns": 64147.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 4.16,
+            "min_ns_per_instr": 3.84,
+            "p50_ns": 6159.0,
+            "p99_ns": 17246.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 2.47,
+            "min_ns_per_instr": 2.34,
+            "p50_ns": 3025.0,
+            "p99_ns": 3095.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 4.4,
+            "min_ns_per_instr": 3.96,
+            "p50_ns": 5088.0,
+            "p99_ns": 10305.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 2.61,
+            "min_ns_per_instr": 2.25,
+            "p50_ns": 3645.0,
+            "p99_ns": 5378.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 12.49,
+            "min_ns_per_instr": 10.63,
+            "p50_ns": 16575.0,
+            "p99_ns": 36305.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 13.01,
+            "min_ns_per_instr": 11.25,
+            "p50_ns": 17406.0,
+            "p99_ns": 54623.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 4.05,
+            "min_ns_per_instr": 3.77,
+            "p50_ns": 5969.0,
+            "p99_ns": 16996.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 2.49,
+            "min_ns_per_instr": 2.34,
+            "p50_ns": 3015.0,
+            "p99_ns": 3234.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 4.37,
+            "min_ns_per_instr": 4.02,
+            "p50_ns": 5258.0,
+            "p99_ns": 11887.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 2.42,
+            "min_ns_per_instr": 2.23,
+            "p50_ns": 3465.0,
+            "p99_ns": 5789.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 11.1,
+            "min_ns_per_instr": 10.57,
+            "p50_ns": 16304.0,
+            "p99_ns": 33912.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 11.88,
+            "min_ns_per_instr": 11.23,
+            "p50_ns": 17326.0,
+            "p99_ns": 38027.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 4.05,
+            "min_ns_per_instr": 3.78,
+            "p50_ns": 5979.0,
+            "p99_ns": 12058.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 2.45,
+            "min_ns_per_instr": 2.34,
+            "p50_ns": 3025.0,
+            "p99_ns": 3085.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 4.2,
+            "min_ns_per_instr": 3.96,
+            "p50_ns": 5137.0,
+            "p99_ns": 8062.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 2.39,
+            "min_ns_per_instr": 2.24,
+            "p50_ns": 3475.0,
+            "p99_ns": 5929.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 11.18,
+            "min_ns_per_instr": 10.58,
+            "p50_ns": 16324.0,
+            "p99_ns": 35544.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 11.79,
+            "min_ns_per_instr": 11.23,
+            "p50_ns": 17316.0,
+            "p99_ns": 37236.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 4.57,
+            "min_ns_per_instr": 3.85,
+            "p50_ns": 6199.0,
+            "p99_ns": 30756.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 2.56,
+            "min_ns_per_instr": 2.34,
+            "p50_ns": 3024.0,
+            "p99_ns": 5839.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 4.59,
+            "min_ns_per_instr": 3.96,
+            "p50_ns": 5108.0,
+            "p99_ns": 21322.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 2.48,
+            "min_ns_per_instr": 2.24,
+            "p50_ns": 3465.0,
+            "p99_ns": 6710.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 11.55,
+            "min_ns_per_instr": 10.59,
+            "p50_ns": 16335.0,
+            "p99_ns": 60201.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 12.89,
+            "min_ns_per_instr": 11.27,
+            "p50_ns": 17406.0,
+            "p99_ns": 79560.0
+          }
+        },
+        {
+          "straight": {
+            "instrs": 1569.0,
+            "bytes": 6834.0,
+            "avg_ns_per_instr": 4.1,
+            "min_ns_per_instr": 3.77,
+            "p50_ns": 5969.0,
+            "p99_ns": 20751.0
+          },
+          "calls": {
+            "instrs": 1282.0,
+            "bytes": 3330.0,
+            "avg_ns_per_instr": 2.57,
+            "min_ns_per_instr": 2.34,
+            "p50_ns": 3015.0,
+            "p99_ns": 5608.0
+          },
+          "loops": {
+            "instrs": 1281.0,
+            "bytes": 4865.0,
+            "avg_ns_per_instr": 4.22,
+            "min_ns_per_instr": 3.96,
+            "p50_ns": 5098.0,
+            "p99_ns": 10827.0
+          },
+          "mem": {
+            "instrs": 1537.0,
+            "bytes": 10112.0,
+            "avg_ns_per_instr": 2.49,
+            "min_ns_per_instr": 2.24,
+            "p50_ns": 3475.0,
+            "p99_ns": 7832.0
+          },
+          "avx": {
+            "instrs": 1537.0,
+            "bytes": 9447.0,
+            "avg_ns_per_instr": 11.64,
+            "min_ns_per_instr": 10.57,
+            "p50_ns": 16295.0,
+            "p99_ns": 62334.0
+          },
+          "avx512": {
+            "instrs": 1537.0,
+            "bytes": 11007.0,
+            "avg_ns_per_instr": 12.61,
+            "min_ns_per_instr": 11.23,
+            "p50_ns": 17316.0,
+            "p99_ns": 67362.0
+          }
+        }
+      ],
+      "rss_kib": [
+        1552,
+        1552,
+        1552,
+        1552,
+        1552,
+        1552,
+        1552,
+        1552,
+        1552
+      ]
+    }
+  },
   "build_seconds": {
-    "asmjit": 9.03,
-    "zjit": 37.39,
+    "asmjit": 16.91,
+    "zjit": 67.85,
     "asmjit_all": [
-      8.93,
-      9.03,
-      9.04
+      16.33,
+      16.91,
+      17.12
     ],
     "zjit_all": [
-      38.52,
-      37.2,
-      37.39
+      67.62,
+      69.63,
+      67.85
     ]
   },
   "results": {
@@ -40,177 +1449,177 @@
         "straight": {
           "instrs": 1569,
           "bytes": 6834,
-          "median_ns_per_instr": 7.32,
-          "min_ns_per_instr": 6.69,
-          "minstr_per_s": 136.6,
-          "p50_us_per_function": 11.084,
-          "p99_us_per_function": 14.959
+          "median_ns_per_instr": 10.95,
+          "min_ns_per_instr": 9.87,
+          "minstr_per_s": 91.3,
+          "p50_us_per_function": 15.724,
+          "p99_us_per_function": 55.674
         },
         "calls": {
           "instrs": 1282,
           "bytes": 3330,
-          "median_ns_per_instr": 8.5,
-          "min_ns_per_instr": 7.64,
-          "minstr_per_s": 117.6,
-          "p50_us_per_function": 10.417,
-          "p99_us_per_function": 14.5
+          "median_ns_per_instr": 11.74,
+          "min_ns_per_instr": 10.48,
+          "minstr_per_s": 85.2,
+          "p50_us_per_function": 13.501,
+          "p99_us_per_function": 44.758
         },
         "loops": {
           "instrs": 1281,
           "bytes": 4865,
-          "median_ns_per_instr": 10.5,
-          "min_ns_per_instr": 9.47,
-          "minstr_per_s": 95.2,
-          "p50_us_per_function": 12.917,
-          "p99_us_per_function": 18.583
+          "median_ns_per_instr": 15.83,
+          "min_ns_per_instr": 14.14,
+          "minstr_per_s": 63.2,
+          "p50_us_per_function": 18.237,
+          "p99_us_per_function": 67.522
         },
         "mem": {
           "instrs": 1537,
           "bytes": 10112,
-          "median_ns_per_instr": 8.43,
-          "min_ns_per_instr": 7.83,
-          "minstr_per_s": 118.6,
-          "p50_us_per_function": 12.666,
-          "p99_us_per_function": 16.375
+          "median_ns_per_instr": 13.78,
+          "min_ns_per_instr": 12.0,
+          "minstr_per_s": 72.6,
+          "p50_us_per_function": 18.578,
+          "p99_us_per_function": 70.697
         },
         "avx": {
           "instrs": 1537,
           "bytes": 9447,
-          "median_ns_per_instr": 8.26,
-          "min_ns_per_instr": 7.62,
-          "minstr_per_s": 121.1,
-          "p50_us_per_function": 12.375,
-          "p99_us_per_function": 16.25
+          "median_ns_per_instr": 12.28,
+          "min_ns_per_instr": 11.24,
+          "minstr_per_s": 81.4,
+          "p50_us_per_function": 17.336,
+          "p99_us_per_function": 48.203
         },
         "avx512": {
           "instrs": 1537,
           "bytes": 11007,
-          "median_ns_per_instr": 8.86,
-          "min_ns_per_instr": 8.27,
-          "minstr_per_s": 112.9,
-          "p50_us_per_function": 13.333,
-          "p99_us_per_function": 17.208
+          "median_ns_per_instr": 13.29,
+          "min_ns_per_instr": 12.22,
+          "minstr_per_s": 75.2,
+          "p50_us_per_function": 18.888,
+          "p99_us_per_function": 60.842
         }
       },
-      "peak_rss_mib": 3.67
+      "peak_rss_mib": 1.89
     },
     "zjit": {
       "scenarios": {
         "straight": {
           "instrs": 1569,
           "bytes": 6834,
-          "median_ns_per_instr": 1.75,
-          "min_ns_per_instr": 1.59,
-          "minstr_per_s": 571.4,
-          "p50_us_per_function": 2.667,
-          "p99_us_per_function": 3.541
+          "median_ns_per_instr": 1.83,
+          "min_ns_per_instr": 1.65,
+          "minstr_per_s": 546.4,
+          "p50_us_per_function": 2.594,
+          "p99_us_per_function": 4.988
         },
         "calls": {
           "instrs": 1282,
           "bytes": 3330,
-          "median_ns_per_instr": 1.67,
-          "min_ns_per_instr": 1.2,
-          "minstr_per_s": 598.8,
-          "p50_us_per_function": 2.042,
-          "p99_us_per_function": 2.75
+          "median_ns_per_instr": 1.63,
+          "min_ns_per_instr": 1.42,
+          "minstr_per_s": 613.5,
+          "p50_us_per_function": 1.933,
+          "p99_us_per_function": 2.834
         },
         "loops": {
           "instrs": 1281,
           "bytes": 4865,
-          "median_ns_per_instr": 1.91,
-          "min_ns_per_instr": 1.5,
-          "minstr_per_s": 523.6,
-          "p50_us_per_function": 2.333,
-          "p99_us_per_function": 3.166
+          "median_ns_per_instr": 2.15,
+          "min_ns_per_instr": 1.98,
+          "minstr_per_s": 465.1,
+          "p50_us_per_function": 2.554,
+          "p99_us_per_function": 4.127
         },
         "mem": {
           "instrs": 1537,
           "bytes": 10112,
-          "median_ns_per_instr": 1.21,
-          "min_ns_per_instr": 0.92,
-          "minstr_per_s": 826.4,
-          "p50_us_per_function": 1.875,
-          "p99_us_per_function": 2.459
+          "median_ns_per_instr": 0.94,
+          "min_ns_per_instr": 0.79,
+          "minstr_per_s": 1063.8,
+          "p50_us_per_function": 1.252,
+          "p99_us_per_function": 2.314
         },
         "avx": {
           "instrs": 1537,
           "bytes": 9447,
-          "median_ns_per_instr": 3.72,
-          "min_ns_per_instr": 3.42,
-          "minstr_per_s": 268.8,
-          "p50_us_per_function": 5.542,
-          "p99_us_per_function": 7.125
+          "median_ns_per_instr": 11.6,
+          "min_ns_per_instr": 10.44,
+          "minstr_per_s": 86.2,
+          "p50_us_per_function": 16.104,
+          "p99_us_per_function": 67.732
         },
         "avx512": {
           "instrs": 1537,
           "bytes": 11007,
-          "median_ns_per_instr": 4.14,
-          "min_ns_per_instr": 3.71,
-          "minstr_per_s": 241.5,
-          "p50_us_per_function": 6.125,
-          "p99_us_per_function": 8.0
+          "median_ns_per_instr": 12.39,
+          "min_ns_per_instr": 11.27,
+          "minstr_per_s": 80.7,
+          "p50_us_per_function": 17.406,
+          "p99_us_per_function": 63.867
         }
       },
-      "peak_rss_mib": 1.78
+      "peak_rss_mib": 1.57
     },
     "zjit_validate": {
       "scenarios": {
         "straight": {
           "instrs": 1569,
           "bytes": 6834,
-          "median_ns_per_instr": 2.74,
-          "min_ns_per_instr": 2.44,
-          "minstr_per_s": 365.0,
-          "p50_us_per_function": 4.125,
-          "p99_us_per_function": 5.417
+          "median_ns_per_instr": 4.16,
+          "min_ns_per_instr": 3.77,
+          "minstr_per_s": 240.4,
+          "p50_us_per_function": 5.979,
+          "p99_us_per_function": 19.73
         },
         "calls": {
           "instrs": 1282,
           "bytes": 3330,
-          "median_ns_per_instr": 2.02,
-          "min_ns_per_instr": 1.66,
-          "minstr_per_s": 495.0,
-          "p50_us_per_function": 2.542,
-          "p99_us_per_function": 3.416
+          "median_ns_per_instr": 2.53,
+          "min_ns_per_instr": 2.34,
+          "minstr_per_s": 395.3,
+          "p50_us_per_function": 3.024,
+          "p99_us_per_function": 5.608
         },
         "loops": {
           "instrs": 1281,
           "bytes": 4865,
-          "median_ns_per_instr": 2.9,
-          "min_ns_per_instr": 2.63,
-          "minstr_per_s": 344.8,
-          "p50_us_per_function": 3.625,
-          "p99_us_per_function": 4.667
+          "median_ns_per_instr": 4.37,
+          "min_ns_per_instr": 3.95,
+          "minstr_per_s": 228.8,
+          "p50_us_per_function": 5.108,
+          "p99_us_per_function": 10.827
         },
         "mem": {
           "instrs": 1537,
           "bytes": 10112,
-          "median_ns_per_instr": 1.41,
-          "min_ns_per_instr": 1.27,
-          "minstr_per_s": 709.2,
-          "p50_us_per_function": 2.083,
-          "p99_us_per_function": 2.75
+          "median_ns_per_instr": 2.48,
+          "min_ns_per_instr": 2.23,
+          "minstr_per_s": 403.2,
+          "p50_us_per_function": 3.465,
+          "p99_us_per_function": 5.929
         },
         "avx": {
           "instrs": 1537,
           "bytes": 9447,
-          "median_ns_per_instr": 3.9,
-          "min_ns_per_instr": 3.55,
-          "minstr_per_s": 256.4,
-          "p50_us_per_function": 5.75,
-          "p99_us_per_function": 7.417
+          "median_ns_per_instr": 11.55,
+          "min_ns_per_instr": 10.53,
+          "minstr_per_s": 86.6,
+          "p50_us_per_function": 16.304,
+          "p99_us_per_function": 57.387
         },
         "avx512": {
           "instrs": 1537,
           "bytes": 11007,
-          "median_ns_per_instr": 4.14,
-          "min_ns_per_instr": 3.74,
-          "minstr_per_s": 241.5,
-          "p50_us_per_function": 6.167,
-          "p99_us_per_function": 8.041
+          "median_ns_per_instr": 12.38,
+          "min_ns_per_instr": 11.23,
+          "minstr_per_s": 80.8,
+          "p50_us_per_function": 17.326,
+          "p99_us_per_function": 54.623
         }
       },
-      "peak_rss_mib": 1.79
+      "peak_rss_mib": 1.52
     }
   }
 }

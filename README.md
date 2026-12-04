@@ -1,22 +1,25 @@
 <h1><picture><source media="(prefers-color-scheme: dark)" srcset="brand/logo-dark.svg"><img src="brand/logo.svg" width="32" height="32" alt="" align="absmiddle"></picture> zjit</h1>
 
-zjit is a machine code generator for Zig 0.17, in the spirit of AsmJit: assemblers for four architectures, an IR compiler with register allocation, an optimizer with a tiered engine, relocatable object files and a stable C ABI. Stdlib only by default. Licensed GPLv3 or commercial.
+zjit is a machine code generator for Zig 0.17, in the spirit of AsmJit: assemblers for four architectures, an IR compiler with register allocation, an optimizer with a tiered engine, relocatable object files and a stable C ABI. Stdlib only by default. Licensed under Apache 2.0.
 
 ## Benchmarks
 
-zjit vs AsmJit on the same six x86-64 codegen scenarios (straight-line ALU, calls, label
-loops, memory operands, AVX/FMA, AVX-512; 1.3k–1.6k instructions each, buffer reset every
-iteration). Both libraries emit byte-identical code in every scenario (AsmJit with
-`kOptimizeForSize`). zjit is built with `-Doptimize=ReleaseFast -Dhooks=false`; the light
-bars are the same harness with operand validation on (`-Dvalidate=true`).
+zjit vs AsmJit on the same six x86-64 assembler scenarios (straight-line ALU, calls,
+label loops, memory operands, AVX/FMA, AVX-512; 1.3k–1.6k instructions each, buffer
+reset every iteration). Both zjit configurations emit byte-identical code to AsmJit
+(`kOptimizeForSize`). zjit is built with `-Doptimize=ReleaseFast -Dhooks=false`; the
+light bars are the same harness with operand validation on (`-Dvalidate=true`).
 
-**Test environment.** All runs happened in a dedicated Lima VM: Ubuntu 26.04 LTS
-(Linux 7.0 aarch64), 2 vCPU, 4 GiB RAM, `vmType: vz` (native aarch64, no emulation) on an
-Apple M3 Max host. The VM has no host mounts and runs nothing else, which keeps host noise
-out of the numbers. Zig 0.17.0, g++ 15.2.0; zjit e47aa89, AsmJit 0464e1c; median of 9 runs
-x 5000 iterations. Full config: [docs/benchmarks/ENVIRONMENT.md](docs/benchmarks/ENVIRONMENT.md),
-[Lima YAML](docs/benchmarks/zjit-bench.lima.yaml), raw data:
-[results.json](docs/benchmarks/results.json). The same two harnesses can also be run with [zbmk](https://github.com/pyrlyn/zbmk) and drawn with [pyrlyn-charts](https://github.com/pyrlyn/benchcharts); see [docs/benchmarks/ZBMK.md](docs/benchmarks/ZBMK.md).
+**Test environment (2026-12-04).** Debian 13, x86-64 Linux 6.18.64 cloud VM on an
+AMD EPYC 9V74, affinity pinned to two logical CPUs and build jobs limited to two.
+Zig 0.17.0, g++ 14.2.0; zjit 2428dab, AsmJit 0464e1c; median of 9 runs × 5000
+iterations. The cloud is not an exclusive bare-metal host; tail latency varies.
+These timings are a fresh same-host comparison, not a speedup versus the earlier
+AArch64 Lima numbers. Full config: [docs/benchmarks/ENVIRONMENT.md](docs/benchmarks/ENVIRONMENT.md),
+raw data and individual repeats: [results.json](docs/benchmarks/results.json).
+The same two harnesses can also be run with [zbmk](https://github.com/pyrlyn/zbmk)
+and drawn with [pyrlyn-charts](https://github.com/pyrlyn/benchcharts); see
+[docs/benchmarks/ZBMK.md](docs/benchmarks/ZBMK.md).
 
 ![Throughput](docs/benchmarks/throughput.svg)
 ![Latency p50](docs/benchmarks/latency_p50.svg)
@@ -27,24 +30,40 @@ x 5000 iterations. Full config: [docs/benchmarks/ENVIRONMENT.md](docs/benchmarks
 
 | Metric | AsmJit | zjit | zjit vs AsmJit |
 |---|--:|--:|--:|
-| Throughput, GP scenarios (M instr/s) | 95–137 | 524–826 | 4.2–7.0x faster |
-| Throughput, AVX / AVX-512 (M instr/s) | 121 / 113 | 269 / 242 | 2.2x / 2.1x faster |
-| Latency per function, p50 (µs) | 10.4–13.3 | 1.9–6.1 | 2.2–6.8x lower |
-| Latency per function, p99 (µs) | 14.5–18.6 | 2.5–8.0 | 2.1–6.7x lower |
+| Throughput, GP scenarios (M instr/s) | 63.2–91.3 | 465.1–1063.8 | 6.0–14.7× faster |
+| Throughput, AVX / AVX-512 (M instr/s) | 81.4 / 75.2 | 86.2 / 80.7 | 1.06× / 1.07× faster |
+| Latency per function, GP p50 (µs) | 13.5–18.6 | 1.25–2.59 | 6.1–14.8× lower |
+| Latency per function, GP p99 (µs) | 44.8–70.7 | 2.31–4.99 | 11.2–30.6× lower |
+| Latency per function, AVX / AVX-512 p99 (µs) | 48.2 / 60.8 | 67.7 / 63.9 | 1.41× / 1.05× higher |
 | Generated code size | 3330–11007 B | same bytes | equal |
-| Peak RSS, whole harness (MiB) | 3.67 | 1.78 | 2.1x lower |
-| Library build from clean, 2 vCPU (s) | 9.0 | 37.4 | 4.1x slower |
+| Peak RSS, whole harness (MiB) | 1.89 | 1.57 | 17% lower |
+| Library build from clean, 2 CPUs (s) | 16.91 | 67.85 | 4.0× slower |
 
-Where zjit wins: emission is 4–7x faster on general-purpose code and about 2x faster on
-SIMD; tail latency stays low; the harness process uses half the memory. With validation on
-zjit is still 2.1–6.0x faster than AsmJit. Where it loses: building the library takes about
-4x longer (Zig compiles the whole library, including the IR compiler and optimizer, as one
-unit). Code size is a tie: the output is byte-for-byte the same. The SIMD encoder (table
-driven) is the slowest zjit path, so the gap is smallest there.
+Where zjit wins on this machine: GP emission is 6.0–14.7× faster and its p50/p99
+latency is lower. With validation on, GP throughput is 2.6–5.6× that of AsmJit.
+SIMD throughput is close, and non-validation SIMD p99 is higher; the individual
+repeats show substantial tail variability, so small differences should not be
+read as a universal ranking. The library build takes about 4× longer (Zig
+compiles the whole library, including the IR compiler and optimizer, as one unit).
+The six assembler code sizes are a tie: the output bytes are still identical.
 
-Scope: these are codegen numbers (x86-64 code emitted on an aarch64 host); executing the
-generated code and `JitRuntime.add` are not part of this comparison. Method and older
-results: [docs/BENCHMARKS.md](docs/BENCHMARKS.md), [bench/RESULTS.md](bench/RESULTS.md).
+Scope: these are code-emission numbers, not execution speed of generated code or
+`JitRuntime.add`. Method and older results: [docs/BENCHMARKS.md](docs/BENCHMARKS.md),
+[bench/RESULTS.md](bench/RESULTS.md).
+
+### IR compiler generated-code size (before vs current ZJIT)
+
+The assembler workloads above do not exercise register allocation. A separate
+12-case IR compiler benchmark on the same cloud VM compares current ZJIT
+(`2428dab`) with pre-[#106](https://github.com/pyrlyn/zjit/pull/106) ZJIT (`1272439`).
+With the identical benchmark source, generated code is **3.1–41.3% smaller**
+(13.8% equal-weight geometric mean), including x86-64 huge 815270 → 689401 B
+and RV64 huge 647324 → 380136 B. Peak allocated heap is 6.4% lower; the
+geometric mean of per-case median compile time is 4.8% higher on this host, not a speedup.
+Five alternating runs, same seed, stable code sizes and checksums within each
+revision. [Full byte-count table, raw samples and reproduction](docs/benchmarks/COMPILER_SIZE.md).
+
+![IR compiler generated-code size](docs/benchmarks/compiler_size.svg)
 
 ## Overview
 

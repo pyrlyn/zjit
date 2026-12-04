@@ -1,94 +1,97 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="605" viewBox="0 0 960 605" role="img" aria-label="Latency: one function, emit + finalize, p50" font-family="'IBM Plex Mono', 'JetBrains Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="623" viewBox="0 0 960 623" role="img" aria-label="Latency: one function, emit + finalize, p50" font-family="'IBM Plex Mono', 'JetBrains Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">
 <title>Latency: one function, emit + finalize, p50</title>
 <text x="32" y="40.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" letter-spacing="0.8" fill="#3B7DF0">ZJIT · BENCHMARKS</text>
 <text x="32" y="70.0" font-size="24" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" fill="#727B87">Latency: one function, emit + finalize, p50</text>
-<text x="32" y="94.0" font-size="13" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">x86-64 codegen, Linux aarch64 Lima VM (2 vCPU); zjit e47aa89, AsmJit 0464e1c; median of 9 runs x 5000 iterations</text>
-<rect x="32.5" y="114.5" width="152.3" height="26" rx="13" fill="none" stroke="#8B949E" stroke-opacity="0.4"/>
-<circle cx="50" cy="127" r="4.5" fill="#3B7DF0"/>
-<text x="62" y="131.2" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">zjit (layers off)</text>
-<rect x="192.82" y="114.5" width="159.3" height="26" rx="13" fill="none" stroke="#8B949E" stroke-opacity="0.4"/>
-<rect x="205.07" y="122.75" width="10.5" height="8.5" rx="2.5" fill="#3B7DF0" fill-opacity="0.16" stroke="#3B7DF0" stroke-width="1.5"/>
-<text x="222.3" y="131.2" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">zjit (validate on)</text>
-<rect x="360.1" y="114.5" width="75.8" height="26" rx="13" fill="none" stroke="#8B949E" stroke-opacity="0.4"/>
-<circle cx="377.6" cy="127" r="4.5" fill="#8B949E"/>
-<text x="389.6" y="131.2" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">AsmJit</text>
-<rect x="32.5" y="166.5" width="895.0" height="370.6" rx="12" fill="none" stroke="#8B949E" stroke-opacity="0.32"/>
-<text x="52.0" y="197.0" font-size="14" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" fill="#727B87">Per scenario</text>
-<text x="52.0" y="216.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" letter-spacing="0.8" fill="#727B87">LOWER IS BETTER</text>
-<text x="52.0" y="238.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">microseconds</text>
-<line x1="72.6" y1="470.0" x2="908.0" y2="470.0" stroke="#8B949E" stroke-opacity="0.5"/>
-<text x="66.6" y="473.8" font-size="10.5" text-anchor="end" fill="#727B87">0</text>
-<line x1="72.6" y1="403.3" x2="908.0" y2="403.3" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
-<text x="66.6" y="407.1" font-size="10.5" text-anchor="end" fill="#727B87">5</text>
-<line x1="72.6" y1="336.7" x2="908.0" y2="336.7" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
-<text x="66.6" y="340.5" font-size="10.5" text-anchor="end" fill="#727B87">10</text>
-<line x1="72.6" y1="270.0" x2="908.0" y2="270.0" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
-<text x="66.6" y="273.8" font-size="10.5" text-anchor="end" fill="#727B87">15</text>
-<rect x="100.8" y="434.4" width="27.4" height="35.6" rx="3.5" fill="#3B7DF0"/>
-<text x="114.5" y="429.4" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">2.67</text>
-<rect x="132.93" y="415.75" width="25.9" height="53.5" rx="3.5" fill="#3B7DF0" fill-opacity="0.16" stroke="#3B7DF0" stroke-width="1.5"/>
-<text x="145.9" y="410.0" font-size="10.5" text-anchor="middle" fill="#3B7DF0">4.12</text>
-<rect x="163.6" y="322.2" width="27.4" height="147.8" rx="3.5" fill="#8B949E"/>
-<text x="177.3" y="317.2" font-size="10.5" text-anchor="middle" fill="#727B87">11.1</text>
-<text x="145.9" y="488.0" font-size="12" text-anchor="middle" fill="#727B87">straight</text>
-<rect x="239.3" y="442.8" width="27.4" height="27.2" rx="3.5" fill="#3B7DF0"/>
-<text x="253.0" y="437.8" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">2.04</text>
-<rect x="271.50" y="436.86" width="25.9" height="32.4" rx="3.5" fill="#3B7DF0" fill-opacity="0.16" stroke="#3B7DF0" stroke-width="1.5"/>
-<text x="284.4" y="431.1" font-size="10.5" text-anchor="middle" fill="#3B7DF0">2.54</text>
-<rect x="302.2" y="331.1" width="27.4" height="138.9" rx="3.5" fill="#8B949E"/>
-<text x="315.9" y="326.1" font-size="10.5" text-anchor="middle" fill="#727B87">10.4</text>
-<text x="284.4" y="488.0" font-size="12" text-anchor="middle" fill="#727B87">calls</text>
-<rect x="377.9" y="438.9" width="27.4" height="31.1" rx="3.5" fill="#3B7DF0"/>
-<text x="391.6" y="433.9" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">2.33</text>
-<rect x="410.06" y="422.42" width="25.9" height="46.8" rx="3.5" fill="#3B7DF0" fill-opacity="0.16" stroke="#3B7DF0" stroke-width="1.5"/>
-<text x="423.0" y="416.7" font-size="10.5" text-anchor="middle" fill="#3B7DF0">3.62</text>
-<rect x="440.7" y="297.8" width="27.4" height="172.2" rx="3.5" fill="#8B949E"/>
-<text x="454.4" y="292.8" font-size="10.5" text-anchor="middle" fill="#727B87">12.9</text>
-<text x="423.0" y="488.0" font-size="12" text-anchor="middle" fill="#727B87">loops</text>
-<rect x="516.5" y="445.0" width="27.4" height="25.0" rx="3.5" fill="#3B7DF0"/>
-<text x="530.2" y="440.0" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">1.88</text>
-<rect x="548.63" y="442.98" width="25.9" height="26.3" rx="3.5" fill="#3B7DF0" fill-opacity="0.16" stroke="#3B7DF0" stroke-width="1.5"/>
-<text x="561.6" y="437.2" font-size="10.5" text-anchor="middle" fill="#3B7DF0">2.08</text>
-<rect x="579.3" y="301.1" width="27.4" height="168.9" rx="3.5" fill="#8B949E"/>
-<text x="593.0" y="296.1" font-size="10.5" text-anchor="middle" fill="#727B87">12.7</text>
-<text x="561.6" y="488.0" font-size="12" text-anchor="middle" fill="#727B87">mem</text>
-<rect x="655.0" y="396.1" width="27.4" height="73.9" rx="3.5" fill="#3B7DF0"/>
-<text x="668.7" y="391.1" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">5.54</text>
-<rect x="687.20" y="394.08" width="25.9" height="75.2" rx="3.5" fill="#3B7DF0" fill-opacity="0.16" stroke="#3B7DF0" stroke-width="1.5"/>
-<text x="700.1" y="388.3" font-size="10.5" text-anchor="middle" fill="#3B7DF0">5.75</text>
-<rect x="717.9" y="305.0" width="27.4" height="165.0" rx="3.5" fill="#8B949E"/>
-<text x="731.6" y="300.0" font-size="10.5" text-anchor="middle" fill="#727B87">12.4</text>
-<text x="700.1" y="488.0" font-size="12" text-anchor="middle" fill="#727B87">avx</text>
-<rect x="793.6" y="388.3" width="27.4" height="81.7" rx="3.5" fill="#3B7DF0"/>
-<text x="807.3" y="383.3" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">6.12</text>
-<rect x="825.76" y="388.52" width="25.9" height="80.7" rx="3.5" fill="#3B7DF0" fill-opacity="0.16" stroke="#3B7DF0" stroke-width="1.5"/>
-<text x="838.7" y="382.8" font-size="10.5" text-anchor="middle" fill="#3B7DF0">6.17</text>
-<rect x="856.4" y="292.2" width="27.4" height="177.8" rx="3.5" fill="#8B949E"/>
-<text x="870.1" y="287.2" font-size="10.5" text-anchor="middle" fill="#727B87">13.3</text>
-<text x="838.7" y="488.0" font-size="12" text-anchor="middle" fill="#727B87">avx512</text>
-<rect x="100.4" y="495.6" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
-<text x="122.1" y="507.4" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">0.24×</text>
-<rect x="148.4" y="496.1" width="42.5" height="15" rx="7.5" fill="none" stroke="#3B7DF0" stroke-opacity="0.55"/>
-<text x="169.6" y="507.4" font-size="10.5" text-anchor="middle" fill="#3B7DF0">0.37×</text>
-<rect x="238.9" y="495.6" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
-<text x="260.7" y="507.4" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">0.20×</text>
-<rect x="286.9" y="496.1" width="42.5" height="15" rx="7.5" fill="none" stroke="#3B7DF0" stroke-opacity="0.55"/>
-<text x="308.2" y="507.4" font-size="10.5" text-anchor="middle" fill="#3B7DF0">0.24×</text>
-<rect x="377.5" y="495.6" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
-<text x="399.3" y="507.4" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">0.18×</text>
-<rect x="425.5" y="496.1" width="42.5" height="15" rx="7.5" fill="none" stroke="#3B7DF0" stroke-opacity="0.55"/>
-<text x="446.8" y="507.4" font-size="10.5" text-anchor="middle" fill="#3B7DF0">0.28×</text>
-<rect x="516.1" y="495.6" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
-<text x="537.8" y="507.4" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">0.15×</text>
-<rect x="564.1" y="496.1" width="42.5" height="15" rx="7.5" fill="none" stroke="#3B7DF0" stroke-opacity="0.55"/>
-<text x="585.3" y="507.4" font-size="10.5" text-anchor="middle" fill="#3B7DF0">0.16×</text>
-<rect x="654.6" y="495.6" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
-<text x="676.4" y="507.4" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">0.45×</text>
-<rect x="702.6" y="496.1" width="42.5" height="15" rx="7.5" fill="none" stroke="#3B7DF0" stroke-opacity="0.55"/>
-<text x="723.9" y="507.4" font-size="10.5" text-anchor="middle" fill="#3B7DF0">0.46×</text>
-<rect x="793.2" y="495.6" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
-<text x="815.0" y="507.4" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">0.46×</text>
-<rect x="841.2" y="496.1" width="42.5" height="15" rx="7.5" fill="none" stroke="#3B7DF0" stroke-opacity="0.55"/>
-<text x="862.5" y="507.4" font-size="10.5" text-anchor="middle" fill="#3B7DF0">0.46×</text>
-<text x="32" y="569.6" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">Badge: zjit relative to AsmJit (×); outlined badge: validate on.</text>
+<text x="32" y="94.0" font-size="13" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">x86-64 codegen, Linux x86-64 cloud VM, CPU affinity (2 logical CPUs); zjit 2428dab, AsmJit 0464e1c; median of 9 runs x</text>
+<text x="32" y="112.0" font-size="13" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">5000 iterations</text>
+<rect x="32.5" y="132.5" width="152.3" height="26" rx="13" fill="none" stroke="#8B949E" stroke-opacity="0.4"/>
+<circle cx="50" cy="145" r="4.5" fill="#3B7DF0"/>
+<text x="62" y="149.2" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">zjit (layers off)</text>
+<rect x="192.82" y="132.5" width="159.3" height="26" rx="13" fill="none" stroke="#8B949E" stroke-opacity="0.4"/>
+<rect x="205.07" y="140.75" width="10.5" height="8.5" rx="2.5" fill="#3B7DF0" fill-opacity="0.16" stroke="#3B7DF0" stroke-width="1.5"/>
+<text x="222.3" y="149.2" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">zjit (validate on)</text>
+<rect x="360.1" y="132.5" width="75.8" height="26" rx="13" fill="none" stroke="#8B949E" stroke-opacity="0.4"/>
+<circle cx="377.6" cy="145" r="4.5" fill="#8B949E"/>
+<text x="389.6" y="149.2" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">AsmJit</text>
+<rect x="32.5" y="184.5" width="895.0" height="370.6" rx="12" fill="none" stroke="#8B949E" stroke-opacity="0.32"/>
+<text x="52.0" y="215.0" font-size="14" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" fill="#727B87">Per scenario</text>
+<text x="52.0" y="234.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" letter-spacing="0.8" fill="#727B87">LOWER IS BETTER</text>
+<text x="52.0" y="256.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">microseconds</text>
+<line x1="72.6" y1="488.0" x2="908.0" y2="488.0" stroke="#8B949E" stroke-opacity="0.5"/>
+<text x="66.6" y="491.8" font-size="10.5" text-anchor="end" fill="#727B87">0</text>
+<line x1="72.6" y1="438.0" x2="908.0" y2="438.0" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="66.6" y="441.8" font-size="10.5" text-anchor="end" fill="#727B87">5</text>
+<line x1="72.6" y1="388.0" x2="908.0" y2="388.0" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="66.6" y="391.8" font-size="10.5" text-anchor="end" fill="#727B87">10</text>
+<line x1="72.6" y1="338.0" x2="908.0" y2="338.0" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="66.6" y="341.8" font-size="10.5" text-anchor="end" fill="#727B87">15</text>
+<line x1="72.6" y1="288.0" x2="908.0" y2="288.0" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="66.6" y="291.8" font-size="10.5" text-anchor="end" fill="#727B87">20</text>
+<rect x="100.8" y="462.1" width="27.4" height="25.9" rx="3.5" fill="#3B7DF0"/>
+<text x="114.5" y="457.1" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">2.59</text>
+<rect x="132.93" y="428.96" width="25.9" height="58.3" rx="3.5" fill="#3B7DF0" fill-opacity="0.16" stroke="#3B7DF0" stroke-width="1.5"/>
+<text x="145.9" y="423.2" font-size="10.5" text-anchor="middle" fill="#3B7DF0">5.98</text>
+<rect x="163.6" y="330.8" width="27.4" height="157.2" rx="3.5" fill="#8B949E"/>
+<text x="177.3" y="325.8" font-size="10.5" text-anchor="middle" fill="#727B87">15.7</text>
+<text x="145.9" y="506.0" font-size="12" text-anchor="middle" fill="#727B87">straight</text>
+<rect x="239.3" y="468.7" width="27.4" height="19.3" rx="3.5" fill="#3B7DF0"/>
+<text x="253.0" y="463.7" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">1.93</text>
+<rect x="271.50" y="458.51" width="25.9" height="28.7" rx="3.5" fill="#3B7DF0" fill-opacity="0.16" stroke="#3B7DF0" stroke-width="1.5"/>
+<text x="284.4" y="452.8" font-size="10.5" text-anchor="middle" fill="#3B7DF0">3.02</text>
+<rect x="302.2" y="353.0" width="27.4" height="135.0" rx="3.5" fill="#8B949E"/>
+<text x="315.9" y="348.0" font-size="10.5" text-anchor="middle" fill="#727B87">13.5</text>
+<text x="284.4" y="506.0" font-size="12" text-anchor="middle" fill="#727B87">calls</text>
+<rect x="377.9" y="462.5" width="27.4" height="25.5" rx="3.5" fill="#3B7DF0"/>
+<text x="391.6" y="457.5" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">2.55</text>
+<rect x="410.06" y="437.67" width="25.9" height="49.6" rx="3.5" fill="#3B7DF0" fill-opacity="0.16" stroke="#3B7DF0" stroke-width="1.5"/>
+<text x="423.0" y="431.9" font-size="10.5" text-anchor="middle" fill="#3B7DF0">5.11</text>
+<rect x="440.7" y="305.6" width="27.4" height="182.4" rx="3.5" fill="#8B949E"/>
+<text x="454.4" y="300.6" font-size="10.5" text-anchor="middle" fill="#727B87">18.2</text>
+<text x="423.0" y="506.0" font-size="12" text-anchor="middle" fill="#727B87">loops</text>
+<rect x="516.5" y="475.5" width="27.4" height="12.5" rx="3.5" fill="#3B7DF0"/>
+<text x="530.2" y="470.5" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">1.25</text>
+<rect x="548.63" y="454.10" width="25.9" height="33.1" rx="3.5" fill="#3B7DF0" fill-opacity="0.16" stroke="#3B7DF0" stroke-width="1.5"/>
+<text x="561.6" y="448.4" font-size="10.5" text-anchor="middle" fill="#3B7DF0">3.46</text>
+<rect x="579.3" y="302.2" width="27.4" height="185.8" rx="3.5" fill="#8B949E"/>
+<text x="593.0" y="297.2" font-size="10.5" text-anchor="middle" fill="#727B87">18.6</text>
+<text x="561.6" y="506.0" font-size="12" text-anchor="middle" fill="#727B87">mem</text>
+<rect x="655.0" y="327.0" width="27.4" height="161.0" rx="3.5" fill="#3B7DF0"/>
+<text x="668.7" y="322.0" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">16.1</text>
+<rect x="687.20" y="325.71" width="25.9" height="161.5" rx="3.5" fill="#3B7DF0" fill-opacity="0.16" stroke="#3B7DF0" stroke-width="1.5"/>
+<text x="700.1" y="320.0" font-size="10.5" text-anchor="middle" fill="#3B7DF0">16.3</text>
+<rect x="717.9" y="314.6" width="27.4" height="173.4" rx="3.5" fill="#8B949E"/>
+<text x="731.6" y="309.6" font-size="10.5" text-anchor="middle" fill="#727B87">17.3</text>
+<text x="700.1" y="506.0" font-size="12" text-anchor="middle" fill="#727B87">avx</text>
+<rect x="793.6" y="313.9" width="27.4" height="174.1" rx="3.5" fill="#3B7DF0"/>
+<text x="807.3" y="308.9" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">17.4</text>
+<rect x="825.76" y="315.49" width="25.9" height="171.8" rx="3.5" fill="#3B7DF0" fill-opacity="0.16" stroke="#3B7DF0" stroke-width="1.5"/>
+<text x="838.7" y="309.7" font-size="10.5" text-anchor="middle" fill="#3B7DF0">17.3</text>
+<rect x="856.4" y="299.1" width="27.4" height="188.9" rx="3.5" fill="#8B949E"/>
+<text x="870.1" y="294.1" font-size="10.5" text-anchor="middle" fill="#727B87">18.9</text>
+<text x="838.7" y="506.0" font-size="12" text-anchor="middle" fill="#727B87">avx512</text>
+<rect x="100.4" y="513.6" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="122.1" y="525.4" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">0.16×</text>
+<rect x="148.4" y="514.1" width="42.5" height="15" rx="7.5" fill="none" stroke="#3B7DF0" stroke-opacity="0.55"/>
+<text x="169.6" y="525.4" font-size="10.5" text-anchor="middle" fill="#3B7DF0">0.38×</text>
+<rect x="238.9" y="513.6" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="260.7" y="525.4" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">0.14×</text>
+<rect x="286.9" y="514.1" width="42.5" height="15" rx="7.5" fill="none" stroke="#3B7DF0" stroke-opacity="0.55"/>
+<text x="308.2" y="525.4" font-size="10.5" text-anchor="middle" fill="#3B7DF0">0.22×</text>
+<rect x="377.5" y="513.6" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="399.3" y="525.4" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">0.14×</text>
+<rect x="425.5" y="514.1" width="42.5" height="15" rx="7.5" fill="none" stroke="#3B7DF0" stroke-opacity="0.55"/>
+<text x="446.8" y="525.4" font-size="10.5" text-anchor="middle" fill="#3B7DF0">0.28×</text>
+<rect x="516.1" y="513.6" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="537.8" y="525.4" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">0.07×</text>
+<rect x="564.1" y="514.1" width="42.5" height="15" rx="7.5" fill="none" stroke="#3B7DF0" stroke-opacity="0.55"/>
+<text x="585.3" y="525.4" font-size="10.5" text-anchor="middle" fill="#3B7DF0">0.19×</text>
+<rect x="654.6" y="513.6" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="676.4" y="525.4" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">0.93×</text>
+<rect x="702.6" y="514.1" width="42.5" height="15" rx="7.5" fill="none" stroke="#3B7DF0" stroke-opacity="0.55"/>
+<text x="723.9" y="525.4" font-size="10.5" text-anchor="middle" fill="#3B7DF0">0.94×</text>
+<rect x="793.2" y="513.6" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="815.0" y="525.4" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">0.92×</text>
+<rect x="841.2" y="514.1" width="42.5" height="15" rx="7.5" fill="none" stroke="#3B7DF0" stroke-opacity="0.55"/>
+<text x="862.5" y="525.4" font-size="10.5" text-anchor="middle" fill="#3B7DF0">0.92×</text>
+<text x="32" y="587.6" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">Badge: zjit relative to AsmJit (×); outlined badge: validate on.</text>
 </svg>

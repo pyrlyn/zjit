@@ -2,7 +2,7 @@
 <title>Library build time from clean</title>
 <text x="32" y="40.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" letter-spacing="0.8" fill="#3B7DF0">ZJIT · BENCHMARKS</text>
 <text x="32" y="70.0" font-size="24" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" fill="#727B87">Library build time from clean</text>
-<text x="32" y="94.0" font-size="13" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">Median of 3 warm clean builds, 2 vCPU; AsmJit: CMake + Ninja Release; zjit: zig build lib ReleaseFast</text>
+<text x="32" y="94.0" font-size="13" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">Median of 3 warm clean builds, 2 logical CPUs; AsmJit: CMake + Ninja Release; zjit: zig build lib ReleaseFast</text>
 <rect x="32.5" y="114.5" width="152.3" height="26" rx="13" fill="none" stroke="#8B949E" stroke-opacity="0.4"/>
 <circle cx="50" cy="127" r="4.5" fill="#3B7DF0"/>
 <text x="62" y="131.2" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">zjit (layers off)</text>
@@ -15,23 +15,23 @@
 <line x1="188.4" y1="228" x2="188.4" y2="299" stroke="#8B949E" stroke-opacity="0.5"/>
 <text x="188.4" y="315.0" font-size="10.5" text-anchor="middle" fill="#727B87">0</text>
 <line x1="345.6" y1="228" x2="345.6" y2="299" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
-<text x="345.6" y="315.0" font-size="10.5" text-anchor="middle" fill="#727B87">10</text>
+<text x="345.6" y="315.0" font-size="10.5" text-anchor="middle" fill="#727B87">20</text>
 <line x1="502.8" y1="228" x2="502.8" y2="299" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
-<text x="502.8" y="315.0" font-size="10.5" text-anchor="middle" fill="#727B87">20</text>
+<text x="502.8" y="315.0" font-size="10.5" text-anchor="middle" fill="#727B87">40</text>
 <line x1="660.0" y1="228" x2="660.0" y2="299" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
-<text x="660.0" y="315.0" font-size="10.5" text-anchor="middle" fill="#727B87">30</text>
+<text x="660.0" y="315.0" font-size="10.5" text-anchor="middle" fill="#727B87">60</text>
 <line x1="817.2" y1="228" x2="817.2" y2="299" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
-<text x="817.2" y="315.0" font-size="10.5" text-anchor="middle" fill="#727B87">40</text>
+<text x="817.2" y="315.0" font-size="10.5" text-anchor="middle" fill="#727B87">80</text>
 <text x="502.8" y="335.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" text-anchor="middle" fill="#727B87">seconds</text>
 <text x="178.4" y="247.0" font-size="12" font-weight="700" text-anchor="end" fill="#3B7DF0">zjit (layers off)</text>
-<rect x="188.4" y="232" width="587.8" height="22" rx="3.5" fill="#3B7DF0"/>
-<path d="M773.2 256.5V261.5M773.2 259H793.9M793.9 256.5V261.5" stroke="#3B7DF0" stroke-width="1.25" stroke-linecap="round" fill="none"/>
-<text x="800.9" y="247.0" font-size="12" font-weight="700" fill="#3B7DF0">37.4</text>
+<rect x="188.4" y="232" width="533.3" height="22" rx="3.5" fill="#3B7DF0"/>
+<path d="M719.9 256.5V261.5M719.9 259H735.7M735.7 256.5V261.5" stroke="#3B7DF0" stroke-width="1.25" stroke-linecap="round" fill="none"/>
+<text x="742.7" y="247.0" font-size="12" font-weight="700" fill="#3B7DF0">67.8</text>
 <rect x="864.5" y="235.0" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
-<text x="886.2" y="246.8" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">4.14×</text>
+<text x="886.2" y="246.8" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">4.01×</text>
 <text x="178.4" y="280.0" font-size="12" font-weight="700" text-anchor="end" fill="#727B87">AsmJit</text>
-<rect x="188.4" y="265" width="142.0" height="22" rx="3.5" fill="#8B949E"/>
-<path d="M328.8 289.5V294.5M328.8 292H330.5M330.5 289.5V294.5" stroke="#8B949E" stroke-width="1.25" stroke-linecap="round" fill="none"/>
-<text x="337.5" y="280.0" font-size="12" font-weight="700" fill="#727B87">9.03</text>
+<rect x="188.4" y="265" width="132.9" height="22" rx="3.5" fill="#8B949E"/>
+<path d="M316.8 289.5V294.5M316.8 292H323.0M323.0 289.5V294.5" stroke="#8B949E" stroke-width="1.25" stroke-linecap="round" fill="none"/>
+<text x="330.0" y="280.0" font-size="12" font-weight="700" fill="#727B87">16.9</text>
 <text x="32" y="379.0" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">Badge: zjit relative to AsmJit (×). Thin line under a bar: min to max of the 3 builds.</text>
 </svg>

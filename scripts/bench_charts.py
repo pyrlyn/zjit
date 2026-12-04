@@ -58,15 +58,42 @@ def write(chart, path):
     print(path.relative_to(ROOT) if path.is_relative_to(ROOT) else path)
 
 
+def compiler_size_chart(path, doc):
+    """IR compilation: same ZJIT harness, before and after the size optimizations."""
+    revisions = doc["revisions"]
+    results = doc["results"]
+    subtitle = (f"IR → machine code on {doc['machine']['arch']}; "
+                f"zjit {revisions['baseline'][:7]} vs {revisions['candidate'][:7]}; "
+                f"{doc['repeats']} runs, seed {doc['seed']}")
+    chart = Chart("IR compiler: generated-code size", subtitle, columns=1, kicker=KICKER,
+                  aria="IR compiler generated code size relative to baseline",
+                  legend=[("Current ZJIT", OURS, "solid"), ("Pre-#106 baseline", BASE, "solid")],
+                  footnote="100% = pre-#106 ZJIT code size. This is not an AsmJit comparison.")
+    cases = ["small", "medium", "large", "huge"]
+    for backend, title in (("aarch64", "AArch64"), ("x86_64", "x86-64"), ("riscv64", "RV64")):
+        current = [100 * results["candidate"][f"{backend}/{c}"]["bytes"] /
+                   results["baseline"][f"{backend}/{c}"]["bytes"] for c in cases]
+        series = [Series("Current ZJIT", current, role=OURS, style="solid"),
+                  Series("Pre-#106 baseline", [100.0] * len(cases), role=BASE, style="solid")]
+        chart.add(ColumnPanel(title, "Lower is better", cases, series,
+                              unit="percent of baseline bytes", fmt=lambda v: f"{v:.1f}%"))
+    write(chart, path)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--results", type=Path, default=BENCH_DIR / "results.json")
+    ap.add_argument("--compiler-results", type=Path, help="IR size comparison JSON (default: alongside --results if present)")
     ap.add_argument("--out-dir", type=Path, default=BENCH_DIR)
     args = ap.parse_args()
     doc = json.loads(args.results.read_text())
     res = doc["results"]
     scen = list(res["asmjit"]["scenarios"])
-    meta = (f"x86-64 codegen, Linux aarch64 Lima VM ({doc['machine']['cpus']} vCPU); "
+    machine = doc["machine"]
+    label = machine.get("label") or f"Linux {machine['arch']} Lima VM"
+    cpus = machine["cpus"]
+    cpu_label = f"{cpus} logical CPUs" if machine.get("label") else f"{cpus} vCPU"
+    meta = (f"x86-64 codegen, {label} ({cpu_label}); "
             f"zjit {doc['commit']}, AsmJit {doc['asmjit_commit']}; "
             f"median of {doc['runs']} runs x {doc['iters']} iterations")
     metric = lambda m: (lambda k, s: res[k]["scenarios"][s][m])
@@ -78,18 +105,22 @@ def main():
                  "Lower is better", scen, SERIES, metric("p50_us_per_function"), "microseconds")
     column_chart(out / "latency_p99.svg", "Latency: one function, emit + finalize, p99", meta,
                  "Lower is better", scen, SERIES, metric("p99_us_per_function"), "microseconds")
-    column_chart(out / "code_size.svg", "Generated code size", meta,
+    column_chart(out / "code_size.svg", "Assembler generated code size", meta,
                  "Identical bytes \u00b7 lower is better", scen, [SERIES[0], SERIES[2]], metric("bytes"), "bytes",
                  fmt=lambda v: fmt_value(v, 0))
     builds = doc["build_seconds"]
     bar_chart(out / "build_time.svg", "Library build time from clean",
-              "Median of 3 warm clean builds, 2 vCPU; AsmJit: CMake + Ninja Release; zjit: zig build lib ReleaseFast",
+              f"Median of 3 warm clean builds, {cpu_label}; AsmJit: CMake + Ninja Release; zjit: zig build lib ReleaseFast",
               "Library", "Lower is better", [SERIES[0], SERIES[2]], lambda k: builds[k], "seconds",
               rng=lambda k: (min(builds[k + "_all"]), max(builds[k + "_all"])) if builds.get(k + "_all") else (None, None),
               footnote="Badge: zjit relative to AsmJit (\u00d7). Thin line under a bar: min to max of the 3 builds.")
     bar_chart(out / "peak_rss.svg", "Peak RSS of the whole harness process", meta + "; GNU time %M",
               "Harness process", "All 6 scenarios \u00b7 lower is better", SERIES, lambda k: res[k]["peak_rss_mib"], "MiB",
               footnote=BADGE_NOTE)
+
+    compiler_results = args.compiler_results or args.results.parent / "compiler-size-results.json"
+    if args.compiler_results or compiler_results.is_file():
+        compiler_size_chart(out / "compiler_size.svg", json.loads(compiler_results.read_text()))
 
 
 if __name__ == "__main__":
