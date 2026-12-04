@@ -390,6 +390,74 @@ const vector_funcs = [_]struct { name: []const u8, src: []const u8 }{
     \\  store.v2i64 v0 48 v7
     \\  ret v7
     },
+    .{ .name = "opaque_eq_i8x8", .src =
+    \\func opaque_eq_i8x8 3 i64 v2i64 v2i64 -> v2i64
+    \\vector_abi
+    \\vector_shape v1 i8x8
+    \\vector_shape v2 i8x8
+    \\vector_shape v3 i8x8
+    \\vector_shape v4 i8x8
+    \\vector_shape v5 i8x8
+    \\vector_return i8x8
+    \\e:
+    \\  v3 = fcmp.v2i64 eq v1 v2
+    \\  store.v2i64 v0 0 v3
+    \\  v4 = fcmp.v2i64 eq v1 v1
+    \\  store.v2i64 v0 16 v4
+    \\  v5 = and.v2i64 v3 v4
+    \\  ret v5
+    },
+    .{ .name = "opaque_eq_i64x1", .src =
+    \\func opaque_eq_i64x1 3 i64 v2i64 v2i64 -> v2i64
+    \\vector_abi
+    \\vector_shape v1 i64x1
+    \\vector_shape v2 i64x1
+    \\vector_shape v3 i64x1
+    \\vector_shape v4 i64x1
+    \\vector_shape v5 i64x1
+    \\vector_return i64x1
+    \\e:
+    \\  v3 = fcmp.v2i64 eq v1 v2
+    \\  store.v2i64 v0 0 v3
+    \\  v4 = fcmp.v2i64 eq v1 v1
+    \\  store.v2i64 v0 16 v4
+    \\  v5 = and.v2i64 v3 v4
+    \\  ret v5
+    },
+    .{ .name = "opaque_eq_i8x16", .src =
+    \\func opaque_eq_i8x16 3 i64 v2i64 v2i64 -> v2i64
+    \\vector_abi
+    \\vector_shape v1 i8x16
+    \\vector_shape v2 i8x16
+    \\vector_shape v3 i8x16
+    \\vector_shape v4 i8x16
+    \\vector_shape v5 i8x16
+    \\vector_return i8x16
+    \\e:
+    \\  v3 = fcmp.v2i64 eq v1 v2
+    \\  store.v2i64 v0 0 v3
+    \\  v4 = fcmp.v2i64 eq v1 v1
+    \\  store.v2i64 v0 16 v4
+    \\  v5 = and.v2i64 v3 v4
+    \\  ret v5
+    },
+    .{ .name = "opaque_eq_i16x8", .src =
+    \\func opaque_eq_i16x8 3 i64 v2i64 v2i64 -> v2i64
+    \\vector_abi
+    \\vector_shape v1 i16x8
+    \\vector_shape v2 i16x8
+    \\vector_shape v3 i16x8
+    \\vector_shape v4 i16x8
+    \\vector_shape v5 i16x8
+    \\vector_return i16x8
+    \\e:
+    \\  v3 = fcmp.v2i64 eq v1 v2
+    \\  store.v2i64 v0 0 v3
+    \\  v4 = fcmp.v2i64 eq v1 v1
+    \\  store.v2i64 v0 16 v4
+    \\  v5 = and.v2i64 v3 v4
+    \\  ret v5
+    },
 };
 
 pub fn main(init: std.process.Init) !void {

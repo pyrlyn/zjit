@@ -350,6 +350,16 @@ pub const enc = struct {
         };
         return base | u(n) << 5 | d;
     }
+    /// Exact integer lane equality; true=all bits one, false=zero.
+    pub fn opaqueEq(shape: ir.VectorShape, d: u5, n: u5, m: u5) u32 {
+        const base: u32 = switch (shape) {
+            .i8x8 => 0x2E208C00,
+            .i8x16 => 0x6E208C00,
+            .i16x8 => 0x6E608C00,
+            .i64x1 => 0x7EE08C00,
+        };
+        return rrr(base, d, n, m);
+    }
     /// Bitwise op across the entire payload (D=8 bytes / Q=16 bytes).
     pub fn opaqueBitwise(op: ir.TArith, shape: ?ir.VectorShape, d: u5, n: u5, m: u5) u32 {
         const q: u32 = switch (op) {
@@ -714,7 +724,7 @@ inline fn analyze(o: *const ir.Op, an: *Analysis, ctx: anytype) ra.Error!u8 {
             if (tag == .typed and x.ty.isVector() and (x.op == .min or x.op == .max)) an.vminmax = true;
             try U.typed(needs, ctx, x.a, x.ty);
             try U.typed(needs, ctx, x.b, x.ty);
-            try ctx.defAs(x.dst, tag == .typed);
+            try ctx.defAs(x.dst, tag == .typed or x.ty.isVector());
             c.set(x.dst, null);
             return 3;
         },
@@ -935,6 +945,7 @@ fn Source(comptime class: ?rc.Class) type {
                     .fcmp => |x| if (needs[x.dst]) {
                         try collector.use(x.a);
                         try collector.use(x.b);
+                        if (x.ty.isVector()) try collector.def(x.dst);
                     },
                     .load => |x| if (needs[x.dst] and x.ty != .i64) try collector.def(x.dst),
                     .store => |x| if (m & 2 != 0 and x.ty != .i64) try collector.use(x.src),
@@ -2200,18 +2211,26 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                 .fcmp => |x| {
                     cs.set(x.dst, null);
                     if (an.needs[x.dst]) {
-                        try e.w(enc.fcmp(x.ty, try e.fget(x.a, fs0), try e.fget(x.b, fs1)));
-                        const d = e.dst(x.dst);
-                        // Unordered sets C and V: mi/ls/gt/ge are false, ne is true (IR semantics).
-                        try e.w(enc.cset(d, switch (x.cond) {
-                            .eq => enc.eq,
-                            .ne => enc.ne,
-                            .lt => enc.mi,
-                            .le => enc.ls,
-                            .gt => enc.gt,
-                            .ge => enc.ge,
-                        }));
-                        try e.put(x.dst, d);
+                        const va = try e.fget(x.a, fs0);
+                        const vb = try e.fget(x.b, fs1);
+                        if (x.ty.isVector()) {
+                            const d = e.fdst(x.dst, fs0);
+                            try e.w(enc.opaqueEq(f.vectorShape(x.dst).?, d, va, vb));
+                            try e.fput(x.dst, d);
+                        } else {
+                            try e.w(enc.fcmp(x.ty, va, vb));
+                            const d = e.dst(x.dst);
+                            // Unordered sets C and V: mi/ls/gt/ge are false, ne is true (IR semantics).
+                            try e.w(enc.cset(d, switch (x.cond) {
+                                .eq => enc.eq,
+                                .ne => enc.ne,
+                                .lt => enc.mi,
+                                .le => enc.ls,
+                                .gt => enc.gt,
+                                .ge => enc.ge,
+                            }));
+                            try e.put(x.dst, d);
+                        }
                     }
                 },
                 .cvt => |x| {
@@ -2733,5 +2752,15 @@ test "compiler: opaque D/Q splat and bitwise encodings match stock assembler" {
     };
     // Independent clang -target arm64-apple-macos assembler naturally emits the D/Q forms.
     const want = [_]u32{ 0x0e010e1e, 0x4e010e1e, 0x4e020e1e, 0x9e67021e, 0x0e221c3e, 0x0ea21c3e, 0x2e221c3e, 0x4e221c3e, 0x4ea21c3e, 0x6e221c3e };
+    try t.expectEqualSlices(u32, &want, &got);
+}
+
+test "compiler: opaque D/Q lane equality matches stock assembler words" {
+    const got = [_]u32{
+        enc.opaqueEq(.i8x8, 30, 1, 2),  enc.opaqueEq(.i8x16, 30, 1, 2),
+        enc.opaqueEq(.i16x8, 30, 1, 2), enc.opaqueEq(.i64x1, 30, 1, 2),
+    };
+    // cmeq v30.8b/v30.16b/v30.8h/d30, v1/d1, v2/d2.
+    const want = [_]u32{ 0x2e228c3e, 0x6e228c3e, 0x6e628c3e, 0x7ee28c3e };
     try t.expectEqualSlices(u32, &want, &got);
 }

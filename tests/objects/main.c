@@ -113,6 +113,33 @@ OPAQUE_OPS(Q8, uint8_t, i8x16)
 OPAQUE_OPS(Q16, uint16_t, i16x8)
 #undef OPAQUE_OPS
 
+/* Real C lane comparisons independently verify each all-bits mask and D sentinels. */
+#define OPAQUE_EQ(V, L, NAME) \
+    extern V opaque_eq_##NAME(uint8_t *, V, V); \
+    static int opaque_eq_test_##NAME(void) { \
+        V a, b, expected; uint8_t raw[sizeof(V)], storage[32]; \
+        const size_t lanes = sizeof(V)/sizeof(L); \
+        for (size_t k = 0; k < lanes+2; ++k) { \
+            for (size_t j = 0; j < sizeof(V); ++j) raw[j]=(uint8_t)(0xE9u-j*19u-k); \
+            memcpy(&a,raw,sizeof(V)); b=a; \
+            if(k<lanes) b[k] ^= (L)(UINT64_C(1)<<(sizeof(L)*8-1)); \
+            else if(k==lanes) b=~a; \
+            for(size_t j=0;j<lanes;++j) expected[j]=a[j]==b[j]?(L)~(L)0:0; \
+            memset(storage,0xA5,sizeof(storage)); \
+            V got=opaque_eq_##NAME(storage,a,b); \
+            if(memcmp(&got,&expected,sizeof(V))||memcmp(storage,&expected,sizeof(V))) return 36; \
+            for(size_t j=0;j<sizeof(V);++j) if(storage[16+j]!=0xFF) return 37; \
+            for(size_t j=sizeof(V);j<16;++j) if(storage[j]!=0xA5||storage[16+j]!=0xA5) return 38; \
+        } \
+        return 0; \
+    }
+OPAQUE_EQ(D8,uint8_t,i8x8)
+OPAQUE_EQ(D1,uint64_t,i64x1)
+OPAQUE_EQ(Q8,uint8_t,i8x16)
+OPAQUE_EQ(Q16,uint16_t,i16x8)
+#undef OPAQUE_EQ
+
+
 
 #define STACK_ARGS float a,float b,float c,float d,float e,float f,float g,float h,float x,D1 y,Q8 z,float zz,uint8_t *out
 extern D1 opaque_stack(STACK_ARGS);
@@ -159,6 +186,10 @@ static int vector_tests(void) {
     if ((op = opaque_ops_test_i64x1()) != 0) return op;
     if ((op = opaque_ops_test_i8x16()) != 0) return op;
     if ((op = opaque_ops_test_i16x8()) != 0) return op;
+    if ((op = opaque_eq_test_i8x8()) != 0) return op;
+    if ((op = opaque_eq_test_i64x1()) != 0) return op;
+    if ((op = opaque_eq_test_i8x16()) != 0) return op;
+    if ((op = opaque_eq_test_i16x8()) != 0) return op;
     return opaque_stack_test();
 }
 #endif
