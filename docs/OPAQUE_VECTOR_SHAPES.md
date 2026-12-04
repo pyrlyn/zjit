@@ -1,0 +1,75 @@
+# Next additive SIMD ABI stage (design, not implemented)
+
+ZRust's real Apple ARM64 diagnostic inventory after integrating the existing
+four Q-vector types still includes u8x8, u64x1, u8x16, u16x8 and
+signed byte/mask counterparts. The existing v4i32/v2i64/v4f32/v2f64
+calling convention cannot express these shapes. This draft does not enable
+them, change any API, or claim that SIMD arithmetic now works.
+
+## Compatibility fence
+
+Do not add cases to the public exhaustive `ir.Type` or `ir.Op` enums/unions:
+downstream Zig clients may exhaustively switch on them. Retain their existing
+meaning and tags. Introduce an opt-in shape side table indexed by VReg
+(default empty), and optional single function result shape (default null);
+empty metadata means exactly the existing IR and object format. Proposed
+`VectorShape` records lane kind (integer bits, no sign arithmetic in this
+stage), lane width and count; checked payload width must be 8 or 16 bytes.
+Start with D: 8x8 and 64x1; Q: 8x16 and 16x8. Both signed and unsigned
+integer transport use the same bits; lane semantics later require explicit
+operations. Existing four typed vectors remain on the old path.
+
+Use an existing FP/vector register carrier, e.g. v2i64, with explicit
+shape metadata. It is not a pair of GP words. The carrier must not silently
+permit its old arithmetic, conversions, lane extraction, reinterpretation
+or full-width memory operations on opaque shapes. Initially allow only
+direct same-shape copies, exact-size memory reads and writes, signatures,
+single-result returns and typed direct/indirect calls. Reject mixed shape
+copies, pair/sret-vector cases, unsupported instructions, and shaped block
+parameters until their edge lowering is proven. Check every def/use, and
+reject shape metadata on non-carrier VRegs, out-of-range ids and duplicate
+definitions. Text format needs explicit top-level directives with duplicate
+and bounds checks; an old program reprints and recompiles identically. The
+lowerBlockParams clone path must preserve metadata or refuse before lowering.
+Public interpreter, non-Apple native lowering and optional LLVM lowering
+must explicitly refuse new metadata before emitting code.
+
+## ABI proof
+
+Apple AArch64 uses v0..v7 for D and Q vectors, separate from x0..x7.
+A D vector is not a scalar integer even when lane count equals one.
+The stock Clang C fixture `tests/objects/vector_shapes_oracle.c` demonstrates
+u64x1 and u8x8 in d0/v0 and the Q forms in v0. With eight preceding scalar
+FP arguments, then f32, D, Q, f32, stack offsets are 0,8,16,32 respectively;
+the caller stores exactly 4,8,16,4 bytes. The callee loads d0 at sp+8 and
+q2 at sp+16. Reproduce without project code:
+
+```sh
+clang -target arm64-apple-macos -O2 -S tests/objects/vector_shapes_oracle.c -o -
+```
+
+Add a separate additive placement API from the existing `abi.placeAarch64Vector`
+rather than reinterpret old public calls. Exact D ABI boundary load/store
+uses .d (8 bytes); Q uses .q (16 bytes). Internal FP register moves and
+private Q spill slots may preserve extra bits, but no D result/store/stack
+argument may externally read or write the high half. Audit incoming/outgoing
+parameters, typed-call stack sizing, explicit memory ops, all call results
+and returns, live-across-call preservation, stack frame alignment, and
+instruction-size accounting. No new non-Apple target enablement.
+
+## Acceptance before dependency update
+
+- Pure placement and metadata validation on all CI targets; old API parse,
+  dump, object, C ABI, JIT and optional LLVM regression.
+- Apple ARM64 runtime test with stock C compiled independently: each of the
+  four shapes, direct/indirect both directions, full bits including high
+  lane bytes, distinct GP/FP register pressure and adjacent spilled
+  f32/D/Q/f32 arguments. Check real Mach-O relocation and linked execution,
+  not only JIT using its own calling convention.
+- Stress forced internal spills and values live across calls. Confirm D
+  external memory writes preserve adjacent sentinel bytes, Q preserves
+  all 16 bytes, and negative unsupported types/operations refuse.
+- Only afterward update exact ZRust dependency; validate stock Rust NEON
+  signatures and same Tokio workload. Keep fallback for unsupported cases.
+- SIMD splat, eq/or/and and reduction are independent subsequent semantic
+  stages. Opaque transport is not arithmetic support; preserve fallback.
