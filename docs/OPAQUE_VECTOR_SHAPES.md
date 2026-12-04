@@ -160,3 +160,32 @@ Rust's LLVM implementation reads each lane's sign bit, not whether
 the entire lane equals all ones, so `reduce_all` needs its own exact
 mask-reduction semantics, validation and independent oracle. Other
 predicates, shuffle, bitmask and general arithmetic remain refused.
+
+## Separate source checkpoint: reduce all lane sign bits (Apple ARM64)
+
+Rust's SIMD mask interpretation checks the sign bit of each integer lane.
+A true mask does not require every bit to be one. Introduce additive
+`Op.extract.all_sign_bits: bool = false` (no new public union/enum tag;
+legacy extract literals and behavior unchanged), printed/parsing as
+`reduce_all_sign.v2i64 vA`. Requires explicit opaque shape on source,
+canonical lane=0 and unshaped scalar i64 output (0/1). Other shapes,
+targets, lane extraction on opaque values, and undefined mode
+combinations remain refused. No `reduce_any`, bitmask, new shape
+or arithmetic enablement.
+
+Native implementation extracts the actual 64-bit low word, ANDs high
+and low only for Q, masks repeated lane sign bits (8-bit:
+0x8080808080808080, 16-bit: 0x8000800080008000, 64-bit:
+0x8000000000000000), then compares the masked word to that mask.
+D ignores its unused high half. Independent deterministic model
+checked 2,000 random payload identities per shape against per-lane
+sign-bit truth. Prepared tests include positive nonzero false, sign-bit
+only true, noncanonical negatives, one false lane in every position, all
+zero, exact memory and D sentinels, register and forced-spill modes,
+and independent C object oracle with the same semantics. Clang
+syntax-only test of the C fixture passed.
+**Source-only checkpoint:** local Zig compilation/runtime and native
+object execution not yet verified because Mac disk is near the 25 GiB
+guard. Hosted exact full tests must pass before enabling this in ZRust;
+no coverage claim. Existing scalar FP comparisons and legacy vector
+lane extraction are unchanged.

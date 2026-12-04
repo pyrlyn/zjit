@@ -32,6 +32,7 @@
 //!   vD = fcmp.v2i64 eq vA vB  (opt-in identical opaque vector shapes; all-ones/zero lanes)
 //!   vD = cvt.<to>.<from> vA        (i64 <-> f32/f64, f32 <-> f64; float -> i64 truncates)
 //!   vD = splat.<vector> vA         vD = extract.<vector> vA <lane>   (lane scalar: i64/f32/f64)
+//!   vD = reduce_all_sign.v2i64 vA  (explicit opaque integer shape; i64 0/1 for all lane sign bits)
 //!   vD = load.<type> vA <disp>     store.<type> vA <disp> vB
 //! `div`/`min`/`max` are float-only; `and`/`or`/`xor` integer-vector-only. Vector integer lanes
 //! wrap; `splat.v4i32` truncates the i64, `extract.v4i32` sign-extends.
@@ -239,7 +240,10 @@ pub const Op = union(enum) {
     fcmp: struct { cond: FCond, ty: Type, dst: VReg, a: VReg, b: VReg },
     cvt: struct { to: Type, from: Type, dst: VReg, src: VReg },
     splat: struct { ty: Type, dst: VReg, src: VReg },
-    extract: struct { ty: Type, dst: VReg, src: VReg, lane: u8 },
+    /// The additive all_sign_bits mode requires an explicit opaque source
+    /// shape, the v2i64 carrier and canonical lane=0; legacy lane extraction
+    /// is unchanged when the default flag is false.
+    extract: struct { ty: Type, dst: VReg, src: VReg, lane: u8, all_sign_bits: bool = false },
     /// `sym` (an index into `Func.symbols`) or the absolute address `addr` when `sym` is
     /// `no_sym`; with `indirect`, `args[0]` holds the address instead (and is not an
     /// argument). The result has type `ret_ty` (i64, f32 or f64); float arguments (by the
@@ -1089,8 +1093,11 @@ pub const Func = struct {
                 .extract => |x| {
                     if (V and (x.src >= n or x.dst >= n)) return error.BadVReg;
                     if (T) {
+                        if (x.all_sign_bits) {
+                            if (x.ty != .v2i64 or x.lane != 0 or f.vectorShape(x.src) == null or f.vectorShape(x.dst) != null)
+                                return error.TypeMismatch;
+                        } else if (!x.ty.isVector() or x.lane >= x.ty.lanes()) return error.TypeMismatch;
                         _ = try set(ty, x.dst, x.ty.lane());
-                        if (!x.ty.isVector() or x.lane >= x.ty.lanes()) return error.TypeMismatch;
                         try C.is(ty, required, x.src, x.ty);
                     }
                 },
@@ -1212,6 +1219,9 @@ pub const Func = struct {
             switch (o) {
                 .copy => |x| if (dshape != f.vectorShape(x.src)) return error.TypeMismatch,
                 .splat => |x| if (f.vectorShape(x.src) != null or (dshape != null and x.ty != .v2i64)) return error.TypeMismatch,
+                .extract => |x| {
+                    if (dshape != null or (f.vectorShape(x.src) != null) != x.all_sign_bits) return error.TypeMismatch;
+                },
                 .fcmp => |x| {
                     const sa = f.vectorShape(x.a);
                     const sb = f.vectorShape(x.b);
@@ -1422,7 +1432,14 @@ pub const Func = struct {
                     .fcmp => |x| try out.print(gpa, "v{d} = fcmp.{s} {s} v{d} v{d}", .{ x.dst, @tagName(x.ty), @tagName(x.cond), x.a, x.b }),
                     .cvt => |x| try out.print(gpa, "v{d} = cvt.{s}.{s} v{d}", .{ x.dst, @tagName(x.to), @tagName(x.from), x.src }),
                     .splat => |x| try out.print(gpa, "v{d} = splat.{s} v{d}", .{ x.dst, @tagName(x.ty), x.src }),
-                    .extract => |x| try out.print(gpa, "v{d} = extract.{s} v{d} {d}", .{ x.dst, @tagName(x.ty), x.src, x.lane }),
+                    .extract => |x| {
+                        if (x.all_sign_bits) {
+                            try out.print(gpa, "v{d} = reduce_all_sign.{s} v{d}", .{ x.dst, @tagName(x.ty), x.src });
+                            // An invalid noncanonical flag/lane combination must not
+                            // silently reprint as a valid legacy extraction.
+                            if (x.lane != 0) try out.print(gpa, " {d}", .{x.lane});
+                        } else try out.print(gpa, "v{d} = extract.{s} v{d} {d}", .{ x.dst, @tagName(x.ty), x.src, x.lane });
+                    },
                     .call => |x| if (x.tls) {
                         try out.print(gpa, "v{d} = tlsaddr @{s}", .{ x.dst, f.symName(x.sym).name });
                     } else {
@@ -1850,6 +1867,9 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
                     break :blk2 .{ .cvt = .{ .to = try parseType(to_s), .from = try parseType(from_s), .dst = dst, .src = try parseVReg(it.next()) } };
                 }
                 if (std.mem.eql(u8, mn, "splat")) break :blk2 .{ .splat = .{ .ty = try parseType(sfx), .dst = dst, .src = try parseVReg(it.next()) } };
+                if (std.mem.eql(u8, mn, "reduce_all_sign")) {
+                    break :blk2 .{ .extract = .{ .ty = try parseType(sfx), .dst = dst, .src = try parseVReg(it.next()), .lane = 0, .all_sign_bits = true } };
+                }
                 if (std.mem.eql(u8, mn, "extract")) {
                     const src_v = try parseVReg(it.next());
                     break :blk2 .{ .extract = .{ .ty = try parseType(sfx), .dst = dst, .src = src_v, .lane = try parseInt(u8, it.next()) } };
@@ -3026,4 +3046,31 @@ test "ir: opaque equality is opt-in and requires identical explicit shapes" {
         defer g.deinit();
         try t.expectError(error.TypeMismatch, g.verifyTypeCheck(t.allocator));
     }
+}
+
+test "ir: opaque reduce all sign bits is explicit and scalar only" {
+    const src = "func f 1 v2i64\nvector_abi\nvector_shape v0 i8x8\ne:\n  v1 = reduce_all_sign.v2i64 v0\n  ret v1\n";
+    var f = try parse(t.allocator, src);
+    defer f.deinit();
+    const types = try f.verifyTypeCheck(t.allocator);
+    defer t.allocator.free(types);
+    try t.expectEqual(Type.i64, types[1]);
+    try t.expect(f.blocks.items[0].ops.items[0].extract.all_sign_bits);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(t.allocator);
+    try f.print(t.allocator, &out);
+    try t.expectEqualStrings(src, out.items);
+    try t.expectError(error.Unsupported, interpret(&f, &.{0}, 20));
+    // A programmatic invalid lane, or source without metadata, is refused.
+    f.blocks.items[0].ops.items[0].extract.lane = 1;
+    try t.expectError(error.TypeMismatch, f.verifyTypeCheck(t.allocator));
+    var bad = try parse(t.allocator, "func f 1 v2i64\nvector_abi\ne:\n  v1 = reduce_all_sign.v2i64 v0\n  ret v1\n");
+    defer bad.deinit();
+    try t.expectError(error.TypeMismatch, bad.verifyTypeCheck(t.allocator));
+    var old = try parse(t.allocator, "func f 1 v2i64\nvector_abi\ne:\n  v1 = extract.v2i64 v0 1\n  ret v1\n");
+    defer old.deinit();
+    const old_types = try old.verifyTypeCheck(t.allocator);
+    defer t.allocator.free(old_types);
+    try t.expect(!old.blocks.items[0].ops.items[0].extract.all_sign_bits);
+    try t.expectEqual(Type.i64, old_types[1]);
 }

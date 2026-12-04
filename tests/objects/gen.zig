@@ -458,6 +458,42 @@ const vector_funcs = [_]struct { name: []const u8, src: []const u8 }{
     \\  v5 = and.v2i64 v3 v4
     \\  ret v5
     },
+    .{ .name = "opaque_reduce_i8x8", .src =
+    \\func opaque_reduce_i8x8 2 i64 v2i64
+    \\vector_abi
+    \\vector_shape v1 i8x8
+    \\e:
+    \\  v2 = reduce_all_sign.v2i64 v1
+    \\  store.v2i64 v0 0 v1
+    \\  ret v2
+    },
+    .{ .name = "opaque_reduce_i64x1", .src =
+    \\func opaque_reduce_i64x1 2 i64 v2i64
+    \\vector_abi
+    \\vector_shape v1 i64x1
+    \\e:
+    \\  v2 = reduce_all_sign.v2i64 v1
+    \\  store.v2i64 v0 0 v1
+    \\  ret v2
+    },
+    .{ .name = "opaque_reduce_i8x16", .src =
+    \\func opaque_reduce_i8x16 2 i64 v2i64
+    \\vector_abi
+    \\vector_shape v1 i8x16
+    \\e:
+    \\  v2 = reduce_all_sign.v2i64 v1
+    \\  store.v2i64 v0 0 v1
+    \\  ret v2
+    },
+    .{ .name = "opaque_reduce_i16x8", .src =
+    \\func opaque_reduce_i16x8 2 i64 v2i64
+    \\vector_abi
+    \\vector_shape v1 i16x8
+    \\e:
+    \\  v2 = reduce_all_sign.v2i64 v1
+    \\  store.v2i64 v0 0 v1
+    \\  ret v2
+    },
 };
 
 pub fn main(init: std.process.Init) !void {

@@ -897,3 +897,50 @@ test "abi: opaque D/Q equality masks all lane bits in register and spill modes" 
         }
     }
 }
+
+test "abi: opaque D/Q reduce all reads only each actual lane sign bit" {
+    if (!can_run or builtin.cpu.arch != .aarch64 or !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    inline for (.{
+        .{ @Vector(8, u8), "i8x8" },
+        .{ @Vector(1, u64), "i64x1" },
+        .{ @Vector(16, u8), "i8x16" },
+        .{ @Vector(8, u16), "i16x8" },
+    }) |item| {
+        const V = item[0];
+        const sh = item[1];
+        const Lane = @typeInfo(V).vector.child;
+        const Lanes = [@typeInfo(V).vector.len]Lane;
+        const sign: Lane = @as(Lane, 1) << (@bitSizeOf(Lane) - 1);
+        var f = try ir.parse(t.allocator, "func f 2 i64 v2i64\nvector_abi\nvector_shape v1 " ++ sh ++ "\ne:\n  v2 = reduce_all_sign.v2i64 v1\n  store.v2i64 v0 0 v1\n  ret v2\n");
+        defer f.deinit();
+        for ([_]Spill{ .regs, .spill }) |sp| {
+            var cb = CodeBuffer.init(t.allocator);
+            defer cb.deinit();
+            const fun = try compileFor(&f, &cb, sp);
+            defer fun.release();
+            const p = fun.ptr(*const fn (usize, V) callconv(.c) u64);
+            var rng = std.Random.DefaultPrng.init(41);
+            for (0..@typeInfo(V).vector.len + 3) |position| {
+                var lanes: Lanes = undefined;
+                rng.random().bytes(std.mem.asBytes(&lanes));
+                for (&lanes) |*x| x.* |= sign;
+                if (position < lanes.len) {
+                    lanes[position] = ~sign; // nonzero positive is false
+                } else if (position == lanes.len) {
+                    @memset(&lanes, sign); // sign bit alone is true
+                } else if (position == lanes.len + 1) {
+                    @memset(&lanes, 0);
+                }
+                const want: u64 = @intFromBool(for (lanes) |x| {
+                    if ((x & sign) == 0) break false;
+                } else true);
+                const value: V = @bitCast(lanes);
+                var storage: [24]u8 align(16) = @splat(0xA5);
+                try t.expectEqual(want, p(@intFromPtr(&storage), value));
+                const raw: [@sizeOf(V)]u8 = @bitCast(value);
+                try t.expectEqualSlices(u8, &raw, storage[0..@sizeOf(V)]);
+                for (storage[@sizeOf(V)..]) |x| try t.expectEqual(@as(u8, 0xA5), x);
+            }
+        }
+    }
+}
