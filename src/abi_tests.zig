@@ -944,3 +944,48 @@ test "abi: opaque D/Q reduce all reads only each actual lane sign bit" {
         }
     }
 }
+
+test "abi: opaque local calls preserve scalar pair and x8 indirect result" {
+    if (!can_run or builtin.cpu.arch != .aarch64 or !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    const D = @Vector(8, u8);
+    const Q8 = @Vector(16, u8);
+    const Out = extern struct { lo: u64, hi: u64, tail: u64, all: u64 };
+    const Stock = struct {
+        fn flipD(a: D) callconv(.c) D {
+            return a ^ @as(D, @splat(0x80));
+        }
+        fn flipQ(a: Q8) callconv(.c) Q8 {
+            return a ^ @as(Q8, @splat(0x80));
+        }
+    };
+    var pair = try parseWith("func p 2 i64 i64 -> i64 i64\nvector_abi\nvector_shape v2 i8x8\nvector_shape v3 i8x8\ne:\n  v2 = load.v2i64 v0 0\n  v3 = call.v2i64 @0 v2\n  v4 = reduce_all_sign.v2i64 v3\n  ret2 v4 v1\n", &.{@intFromPtr(&Stock.flipD)});
+    defer pair.deinit();
+    var big = try parseWith("func s 3 i64 i64 i64 sret\nvector_abi\nvector_shape v3 i8x16\nvector_shape v4 i8x16\ne:\n  v3 = load.v2i64 v1 0\n  v4 = call.v2i64 @0 v3\n  store.v2i64 v0 0 v4\n  store v0 16 v2\n  v5 = reduce_all_sign.v2i64 v4\n  store v0 24 v5\n  ret v0\n", &.{@intFromPtr(&Stock.flipQ)});
+    defer big.deinit();
+    for ([_]Spill{ .regs, .spill }) |sp| {
+        var pcb = CodeBuffer.init(t.allocator);
+        defer pcb.deinit();
+        const pf = try compileFor(&pair, &pcb, sp);
+        defer pf.release();
+        var bcb = CodeBuffer.init(t.allocator);
+        defer bcb.deinit();
+        const bf = try compileFor(&big, &bcb, sp);
+        defer bf.release();
+        const p = pf.ptr(*const fn (usize, i64) callconv(.c) I2);
+        const q = bf.ptr(*const fn (usize, u64) callconv(.c) Out);
+        const tail: u64 = 0xFEDCBA9876543210;
+        var raw: [16]u8 align(16) = undefined;
+        for (0..17) |pos| {
+            for (&raw, 0..) |*x, i| x.* = @as(u8, @intCast(i * 7)) ^ (if (pos == i) @as(u8, 0x80) else 0);
+            const out = q(@intFromPtr(&raw), tail);
+            const expected: [2]u64 = @bitCast(Stock.flipQ(@bitCast(raw)));
+            try t.expectEqual(expected[0], out.lo);
+            try t.expectEqual(expected[1], out.hi);
+            try t.expectEqual(tail, out.tail);
+            try t.expectEqual(@as(u64, @intFromBool(pos == 16)), out.all);
+            const got = p(@intFromPtr(&raw), @bitCast(tail));
+            try t.expectEqual(@as(i64, @intFromBool(pos >= 8)), got.a);
+            try t.expectEqual(@as(i64, @bitCast(tail)), got.b);
+        }
+    }
+}

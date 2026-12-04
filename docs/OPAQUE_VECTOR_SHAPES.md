@@ -189,3 +189,40 @@ object execution not yet verified because Mac disk is near the 25 GiB
 guard. Hosted exact full tests must pass before enabling this in ZRust;
 no coverage claim. Existing scalar FP comparisons and legacy vector
 lane extraction are unchanged.
+
+## Separate source checkpoint: opaque locals with scalar pair/indirect results
+
+The retained pinned ZRust Tokio SIMD-ops baseline recorded 48 blanket
+"combining opaque vector transport with an indirect or pair function
+result" refusals in eight units, four solely due to that reason (two
+Tokio units, mockall_derive cgu02 and proptest cgu07). This is measured
+evidence of a candidate, not measured after this change.
+
+Do not enable vector arguments or vector returns across a pair/indirect
+ABI boundary. Only an external scalar-only signature with an i64
+indirect-result pointer or i64+i64 GP pair result may have opaque local
+temporaries and ordinary single-result shaped calls. Mixed FP pair
+results, actual vector parameter or result metadata, shaped calls
+with sret or pair result, shaped CFG edges and unsupported providers
+remain refused. No public API, parser syntax or lowering convention
+changes: the existing Apple lowerer already places the hidden result
+pointer in x8 and normal pair in x0/x1; this only admits the checked
+composition. Shape metadata does not enter the external boundary.
+
+Prepared independent Apple runtime and C object oracles:
+- scalar pair from D8 loaded from memory, ordinary shaped call returning
+  a different payload, sign-bit reduction plus original GP value live
+  across it, with both register and forced-spill allocation;
+- scalar-only 32-byte indirect result receives a transformed Q8 and
+  independent scalars, x8 pointer and GP tail live across shaped call;
+- actual C caller with both direct and indirect shaped calls inside
+  scalar-result generated functions; every position's high-bit mismatch,
+  full payload, reduction and untouched tail compared;
+- explicit negative vector parameter/return boundary, shaped sret/pair
+  call and mixed FP pair, old API regressions preserved.
+
+**Source-only checkpoint:** independent Apple Clang C syntax-only test
+passed with warnings as errors; local Zig/native runtime and object
+link not executed because disk is below 25 GiB guard. Full hosted
+legacy tests, native runtime and real C object linkage required before
+consumer pin. No coverage gain claimed before matched Tokio measurement.

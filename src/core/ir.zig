@@ -1204,8 +1204,18 @@ pub const Func = struct {
     /// Opaque transport plus exact integer splat and equal-shape bitwise ops.
     /// No interpretation as legacy lanes, shape-changing copies or CFG edges.
     fn checkVectorShapes(f: *const Func, types: []const Type) TypeError!void {
-        if (!f.vector_abi or f.sret_param or f.ret2_ty != null or f.hasBlockEdges() or
-            f.vector_shapes.len > f.num_vregs) return error.TypeMismatch;
+        if (!f.vector_abi or f.hasBlockEdges() or f.vector_shapes.len > f.num_vregs) return error.TypeMismatch;
+        // Opaque temporaries and ordinary single-result calls may coexist
+        // with an external scalar-only GP pair or indirect result. This
+        // does not extend the vector ABI of the function itself.
+        if (f.sret_param or f.ret2_ty != null) {
+            if (f.ret_ty != .i64 or (f.ret2_ty orelse Type.i64) != .i64 or
+                (f.sret_param and f.ret2_ty != null) or f.ret_shape != null)
+                return error.TypeMismatch;
+            for (0..f.params) |i| {
+                if (f.paramType(i).isVector() or f.vectorShape(@intCast(i)) != null) return error.TypeMismatch;
+            }
+        }
         if (f.ret_shape != null and f.ret_ty != .v2i64) return error.TypeMismatch;
         var has_shape = f.ret_shape != null;
         for (f.vector_shapes, 0..) |shape, v| if (shape != null) {
@@ -3073,4 +3083,30 @@ test "ir: opaque reduce all sign bits is explicit and scalar only" {
     defer t.allocator.free(old_types);
     try t.expect(!old.blocks.items[0].ops.items[0].extract.all_sign_bits);
     try t.expectEqual(Type.i64, old_types[1]);
+}
+
+test "ir: opaque locals alone may coexist with scalar pair and sret" {
+    const good = [_][]const u8{
+        "func p 2 i64 i64 -> i64 i64\nvector_abi\nvector_shape v2 i8x8\ne:\n  v2 = load.v2i64 v0 0\n  v3 = reduce_all_sign.v2i64 v2\n  ret2 v3 v1\n",
+        "func s 3 sret\nvector_abi\nvector_shape v3 i8x16\nvector_shape v4 i8x16\ne:\n  v3 = load.v2i64 v1 0\n  v4 = call.v2i64 @x v3\n  store.v2i64 v0 0 v4\n  store v0 16 v2\n  ret v0\n",
+    };
+    for (good) |src| {
+        var f = try parse(t.allocator, src);
+        defer f.deinit();
+        t.allocator.free(try f.verifyTypeCheck(t.allocator));
+        try t.expectError(error.Unsupported, interpret(&f, &.{}, 20));
+    }
+    // Do not change vector ABI crossing a pair/indirect result boundary.
+    const bad = [_][]const u8{
+        "func p 1 v2i64 -> i64 i64\nvector_abi\nvector_shape v0 i8x8\ne:\n  v1 = reduce_all_sign.v2i64 v0\n  ret2 v1 v1\n",
+        "func s 2 i64 v2i64 sret\nvector_abi\nvector_shape v1 i8x16\ne:\n  store.v2i64 v0 0 v1\n  ret v0\n",
+        "func s 2 sret\nvector_abi\nvector_shape v2 i8x16\ne:\n  v2 = load.v2i64 v1 0\n  v3 = call @x sret v0 v2\n  ret v0\n",
+        "func p 1 i64 -> i64 i64\nvector_abi\nvector_shape v1 i8x8\ne:\n  v1 = load.v2i64 v0 0\n  v2, v3 = call.i64.i64 @x v1\n  ret2 v2 v3\n",
+        "func p 1 i64 -> i64 f64\nvector_abi\nvector_shape v1 i8x8\ne:\n  v1 = load.v2i64 v0 0\n  v2 = reduce_all_sign.v2i64 v1\n  v3 = cvt.f64.i64 v2\n  ret2 v2 v3\n",
+    };
+    for (bad) |src| {
+        var f = try parse(t.allocator, src);
+        defer f.deinit();
+        try t.expectError(error.TypeMismatch, f.verifyTypeCheck(t.allocator));
+    }
 }
