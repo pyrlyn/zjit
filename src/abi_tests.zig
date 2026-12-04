@@ -399,3 +399,170 @@ test "abi: text round-trip and verification of the call extensions" {
     defer vec.deinit();
     try t.expectError(error.TypeMismatch, vec.typeCheck(t.allocator));
 }
+
+fn packedNarrow(a: i8, b: u8, c: i16, d: u16, e: i32, f: u32, g: i64, h: i64, i: u8, j: i16, k: u8, l: u32, m: i64) callconv(.c) i64 {
+    const vals = [_]i64{ a, b, c, d, e, f, g, h, i, j, k, l, m };
+    var sum: i64 = 0;
+    for (vals, 1..) |v, n| sum += v * @as(i64, @intCast(n));
+    return sum;
+}
+
+test "abi: opt-in Apple packed narrow GP args from and to stock C, with spills" {
+    if (!can_run or builtin.cpu.arch != .aarch64 or !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    for ([_]Spill{ .regs, .spill }) |sp| {
+        // The first eight use GP registers; the next four use the packed offsets
+        // 0, 2, 4, 8 and the trailing i64 uses offset 16. C's independently compiled
+        // prototype provides both signed/unsigned extension and actual stack layout.
+        var src: std.ArrayList(u8) = .empty;
+        defer src.deinit(t.allocator);
+        try src.appendSlice(t.allocator, "func packed 13 i64.s8 i64.u8 i64.s16 i64.u16 i64.s32 i64.u32 i64 i64 i64.u8 i64.s16 i64.u8 i64.u32 i64\ne:\n  v13 = const 0\n");
+        var accumulator: u32 = 13;
+        for (0..13) |idx| {
+            const c = accumulator + 1;
+            const product = accumulator + 2;
+            const sum = accumulator + 3;
+            try src.print(t.allocator, "  v{d} = const {d}\n  v{d} = mul v{d} v{d}\n  v{d} = add v{d} v{d}\n", .{ c, idx + 1, product, idx, c, sum, accumulator, product });
+            accumulator = sum;
+        }
+        try src.print(t.allocator, "  ret v{d}\n", .{accumulator});
+        var f = try ir.parse(t.allocator, src.items);
+        defer f.deinit();
+        var cb = CodeBuffer.init(t.allocator);
+        defer cb.deinit();
+        const fun = try compileFor(&f, &cb, sp);
+        defer fun.release();
+        const p = fun.ptr(*const @TypeOf(packedNarrow));
+        const expected = packedNarrow(-73, 243, -32767, 65534, -2147483647, 4275878552, 17, -29, 165, -1234, 90, 4275878553, -131);
+        try t.expectEqual(expected, p(-73, 243, -32767, 65534, -2147483647, 4275878552, 17, -29, 165, -1234, 90, 4275878553, -131));
+        // Outgoing narrow vregs deliberately have non-normalized high bits. The ABI
+        // truncates and extends only the advertised widths and leaves wide values intact.
+        var caller = try parseWith(
+            \\func callpacked 0
+            \\e:
+            \\  v0 = const 439
+            \\  v1 = const 499
+            \\  v2 = const 98305
+            \\  v3 = const 131070
+            \\  v4 = const 6442450945
+            \\  v5 = const 8570845848
+            \\  v6 = const 17
+            \\  v7 = const -29
+            \\  v8 = const 421
+            \\  v9 = const 64302
+            \\  v10 = const 346
+            \\  v11 = const 8570845849
+            \\  v12 = const -131
+            \\  v13 = call @0 v0.s8 v1.u8 v2.s16 v3.u16 v4.s32 v5.u32 v6 v7 v8.u8 v9.s16 v10.u8 v11.u32 v12
+            \\  ret v13
+        , &.{@intFromPtr(&packedNarrow)});
+        defer caller.deinit();
+        var ccb = CodeBuffer.init(t.allocator);
+        defer ccb.deinit();
+        const cfun = try compileFor(&caller, &ccb, sp);
+        defer cfun.release();
+        try t.expectEqual(expected, cfun.ptr(*const fn () callconv(.c) i64)());
+    }
+}
+
+test "abi: unsupported target refuses opt-in narrow metadata rather than silently using legacy ABI" {
+    var f = try ir.parse(t.allocator, "func f 1 i64.s8\ne:\n  ret v0\n");
+    defer f.deinit();
+    if (opts.aarch64) {
+        var cb = CodeBuffer.init(t.allocator);
+        defer cb.deinit();
+        try t.expectError(error.UnsupportedType, @import("aarch64/compiler.zig").compile(t.allocator, &f, &cb, .{ .apple = false }));
+    }
+    if (opts.x86_64) {
+        var cb = CodeBuffer.init(t.allocator);
+        defer cb.deinit();
+        try t.expectError(error.UnsupportedType, @import("x86_64/compiler.zig").compile(t.allocator, &f, &cb, .{}));
+    }
+}
+
+const PackedBig = extern struct { a: i64, b: i64, c: i64 };
+fn packedBig(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: u8, j: i16, k: u32) callconv(.c) PackedBig {
+    return .{ .a = a + b + c + d + e + f + g + h, .b = @as(i64, i) * 1000 + @as(i64, j), .c = k };
+}
+
+test "abi: opt-in Apple packed narrow args with indirect target and sret" {
+    if (!can_run or builtin.cpu.arch != .aarch64 or !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    for ([_]Spill{ .regs, .spill }) |sp| {
+        const expected = packedBig(1, 2, 3, 4, 5, 6, 7, 8, 165, -1234, 4275878553);
+        var g = try ir.parse(t.allocator,
+            \\func make 12 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64.u8 i64.s16 i64.u32 sret
+            \\e:
+            \\  v12 = add v1 v2
+            \\  v13 = add v12 v3
+            \\  v14 = add v13 v4
+            \\  v15 = add v14 v5
+            \\  v16 = add v15 v6
+            \\  v17 = add v16 v7
+            \\  v18 = add v17 v8
+            \\  store v0 0 v18
+            \\  v19 = const 1000
+            \\  v20 = mul v9 v19
+            \\  v21 = add v20 v10
+            \\  store v0 8 v21
+            \\  store v0 16 v11
+            \\  ret v0
+        );
+        defer g.deinit();
+        var gcb = CodeBuffer.init(t.allocator);
+        defer gcb.deinit();
+        const gf = try compileFor(&g, &gcb, sp);
+        defer gf.release();
+        const p = gf.ptr(*const @TypeOf(packedBig));
+        try t.expectEqual(expected, p(1, 2, 3, 4, 5, 6, 7, 8, 165, -1234, 4275878553));
+
+        // The indirect target is not in the call's metadata, while the sret
+        // pointer is metadata entry zero but consumes x8, not x0.
+        var f = try ir.parse(t.allocator,
+            \\func get 1
+            \\slot 24 8
+            \\e:
+            \\  v1 = slot 0
+            \\  v2 = const 1
+            \\  v3 = const 2
+            \\  v4 = const 3
+            \\  v5 = const 4
+            \\  v6 = const 5
+            \\  v7 = const 6
+            \\  v8 = const 7
+            \\  v9 = const 8
+            \\  v10 = const 421
+            \\  v11 = const 64302
+            \\  v12 = const 8570845849
+            \\  v13 = call *v0 sret v1 v2 v3 v4 v5 v6 v7 v8 v9 v10.u8 v11.s16 v12.u32
+            \\  v14 = load v1 0
+            \\  v15 = load v1 8
+            \\  v16 = load v1 16
+            \\  v17 = add v14 v15
+            \\  v18 = add v17 v16
+            \\  ret v18
+        );
+        defer f.deinit();
+        var cb = CodeBuffer.init(t.allocator);
+        defer cb.deinit();
+        const fun = try compileFor(&f, &cb, sp);
+        defer fun.release();
+        const q = fun.ptr(*const fn (usize) callconv(.c) i64);
+        try t.expectEqual(expected.a + expected.b + expected.c, q(@intFromPtr(&packedBig)));
+        try t.expectEqual(expected.a + expected.b + expected.c, q(@intFromPtr(p)));
+    }
+}
+
+test "abi: public integer lower entrypoints refuse narrow metadata before emission" {
+    var f = try ir.parse(t.allocator, "func f 1 i64.s8\ne:\n  ret v0\n");
+    defer f.deinit();
+    if (opts.x86_64) {
+        var b = @import("x86/builder.zig").Builder.init(t.allocator);
+        defer b.deinit();
+        try t.expectError(error.UnsupportedType, @import("x86/compiler.zig").lower(t.allocator, &f, &b, .{}));
+        try t.expectEqual(@as(usize, 0), b.count());
+    }
+    var cb = CodeBuffer.init(t.allocator);
+    defer cb.deinit();
+    const assembler = @import("riscv/assembler.zig").Assembler.init(&cb);
+    try t.expectError(error.UnsupportedType, @import("riscv/compiler.zig").lower(t.allocator, &f, assembler, .{}));
+    try t.expectEqual(@as(usize, 0), cb.offset());
+}

@@ -50,7 +50,14 @@ fn allocationCase(gpa: std.mem.Allocator) !void {
 
 test "public API: releases allocations on every failure" {
     if (!api.enabled) return error.SkipZigTest;
-    try t.checkAllAllocationFailures(t.allocator, allocationCase, .{});
+    // Keep the normal allocator path covered, including any successful growth
+    // in place. The fail-at-N replay below must instead have a stable rawAlloc
+    // trace: a backing allocator may satisfy resize/remap on one invocation
+    // but require an additional allocation on another invocation.
+    try allocationCase(t.allocator);
+    var backing = t.FailingAllocator.init(t.allocator, .{ .resize_fail_index = 0 });
+    try t.checkAllAllocationFailures(backing.allocator(), allocationCase, .{});
+    try t.expectEqual(backing.allocated_bytes, backing.freed_bytes);
 }
 
 test "public API: v1 direct subset matches v0, deeper stacks keep IR semantics" {

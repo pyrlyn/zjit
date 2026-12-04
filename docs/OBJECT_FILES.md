@@ -82,6 +82,7 @@ const bytes = try m.write(gpa); // the .o file
 | `slot 24 8` (before the first block) | frame slot of 24 bytes, 8-aligned (alignment up to 16, 16 MiB per function) |
 | `v1 = slot 0` | address of frame slot 0 |
 | `v2 = addr @sym 8` / `v2 = addr.direct @sym` | address of a symbol plus an addend: through the GOT, or PC-relative for a symbol defined in the same image |
+| `func f 2 i64.s8 i64.u16` / `v3 = call @f v1.s8 v2.u16` | opt-in narrow GP argument ABI (Apple AArch64); vregs remain i64, signed/unsigned widths select extension and natural stack placement |
 | `v3 = call @puts v1` / `v3 = call.f64 @half v2` | call a symbol; the result type is `i64` or the suffix; float arguments go in FP registers |
 | `v3 = call *v5 v1` / `v3 = call.f64 *v5 v2` | indirect call of the address in `v5` (it counts toward the 16 operands of a call) |
 | `v3, v4 = call.i64.f64 @f v1` | two-register (pair) result, the first in `v3` (of the first type), the second in `v4` |
@@ -103,6 +104,15 @@ const bytes = try m.write(gpa); // the .o file
   AArch64 Compiler follows Apple's rules for the host on macOS and for Mach-O modules). On Win64
   a typed signature or call is `error.UnsupportedType`. For a typed call `al` holds the number
   of vector registers used (SysV variadic calls).
+- Optional `ir.ArgAbi` metadata (`Func.param_abi`, `Op.call.arg_abi`) is additive: empty
+  preserves existing signatures/calls and `abi.place` exactly. For Apple AArch64, `.s8`, `.u8`,
+  `.s16`, `.u16`, `.s32`, `.u32` on i64 argument types or call operands describe narrow GP
+  argument widths, not new vreg types. The caller truncates/extends register arguments and stores
+  exactly the width of stack arguments; the callee extends them to i64. Stack offsets use the
+  natural width and alignment. Metadata is indexed by call `params()` (excluding the indirect
+  target) and includes an indirect-result pointer only with default width. Other compiled targets
+  reject opt-in narrow metadata; the interpreter also refuses it rather than assuming legacy ABI.
+  The old text syntax, public C ABI, `abi.place` and default fields remain unchanged.
 - Pair results take the first two result registers of their classes: `x0`/`x1` or `d0`/`d1`,
   `rax`/`rdx` or `xmm0`/`xmm1`; a mixed pair returns in the first register of each class
   (`x0` and `d0`, `rax` and `xmm0`). That is LLVM's lowering of a two-element struct return

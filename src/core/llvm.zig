@@ -38,7 +38,18 @@ pub const Program = if (enabled) @import("llvm_enabled.zig").Program else struct
 /// LLVM Interpreter has no instruction budget; call only terminating/trusted programs.
 pub fn prepare(gpa: std.mem.Allocator, f: *const ir.Func, options: Options, diag: *Diagnostic) Error!Program {
     diag.len = 0;
-    if (comptime enabled) return @import("llvm_enabled.zig").prepare(gpa, f, options, diag);
+    if (comptime enabled) {
+        if (f.hasArgAbi()) return error.UnsupportedIr;
+        return @import("llvm_enabled.zig").prepare(gpa, f, options, diag);
+    }
     diag.set("LLVM backend not built; rebuild with -Dllvm-prefix=PREFIX");
     return error.BackendNotBuilt;
+}
+
+test "optional LLVM backend refuses opt-in narrow ABI metadata" {
+    const t = std.testing;
+    var f = try ir.parse(t.allocator, "func narrow 1 i64.s8\ne:\n  ret v0\n");
+    defer f.deinit();
+    var diag: Diagnostic = .{};
+    try t.expectError(if (enabled) error.UnsupportedIr else error.BackendNotBuilt, prepare(t.allocator, &f, .{}, &diag));
 }
