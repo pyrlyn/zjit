@@ -360,6 +360,14 @@ pub const enc = struct {
         };
         return rrr(base, d, n, m);
     }
+    /// Repeated integer-lane sign bits in one 64-bit half of the opaque payload.
+    pub fn opaqueSignMask(shape: ir.VectorShape) u64 {
+        return switch (shape) {
+            .i8x8, .i8x16 => 0x8080808080808080,
+            .i16x8 => 0x8000800080008000,
+            .i64x1 => 0x8000000000000000,
+        };
+    }
     /// Bitwise op across the entire payload (D=8 bytes / Q=16 bytes).
     pub fn opaqueBitwise(op: ir.TArith, shape: ?ir.VectorShape, d: u5, n: u5, m: u5) u32 {
         const q: u32 = switch (op) {
@@ -2286,7 +2294,23 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                         switch (x.ty) {
                             .v4i32, .v2i64 => {
                                 const d = e.dst(x.dst);
-                                try e.w(if (x.ty == .v4i32) enc.smovS(d, v, x.lane) else enc.umovD(d, v, x.lane));
+                                if (x.all_sign_bits) {
+                                    const shape = f.vectorShape(x.src).?;
+                                    const mask = enc.opaqueSignMask(shape);
+                                    // Q: AND corresponding bits of both halves. D: inspect
+                                    // only the actual low 64 bits, never the unused high half.
+                                    try e.w(enc.umovD(s0, v, 0));
+                                    if (shape.bytes() == 16) {
+                                        try e.w(enc.umovD(s1, v, 1));
+                                        try e.w(enc.rrr(enc.and_r, s0, s0, s1));
+                                    }
+                                    try e.w(enc.logImm(enc.and_i, s0, s0, bitmask(mask).?));
+                                    try e.movImm(s1, mask);
+                                    try e.w(enc.cmpReg(s0, s1));
+                                    try e.w(enc.cset(d, enc.eq));
+                                } else {
+                                    try e.w(if (x.ty == .v4i32) enc.smovS(d, v, x.lane) else enc.umovD(d, v, x.lane));
+                                }
                                 try e.put(x.dst, d);
                             },
                             else => {

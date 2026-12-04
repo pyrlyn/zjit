@@ -139,6 +139,35 @@ OPAQUE_EQ(Q8,uint8_t,i8x16)
 OPAQUE_EQ(Q16,uint16_t,i16x8)
 #undef OPAQUE_EQ
 
+/* Sign-bit truth: noncanonical negatives are true and positive nonzero false. */
+#define OPAQUE_REDUCE(V, L, NAME) \
+    extern uint64_t opaque_reduce_##NAME(uint8_t *, V); \
+    static int opaque_reduce_test_##NAME(void) { \
+        const size_t lanes=sizeof(V)/sizeof(L); \
+        const L sign=(L)(UINT64_C(1)<<(sizeof(L)*8-1)); \
+        V x; uint8_t raw[sizeof(V)], storage[24]; \
+        for(size_t k=0;k<lanes+3;++k) { \
+            for(size_t j=0;j<sizeof(V);++j) raw[j]=(uint8_t)(0xE9u-j*19u-k); \
+            memcpy(&x,raw,sizeof(V)); \
+            for(size_t j=0;j<lanes;++j) x[j]|=sign; \
+            if(k<lanes) x[k]=(L)~sign; \
+            else if(k==lanes) for(size_t j=0;j<lanes;++j) x[j]=sign; \
+            else if(k==lanes+1) memset(&x,0,sizeof(V)); \
+            uint64_t expected=1; \
+            for(size_t j=0;j<lanes;++j) expected&=(x[j]&sign)!=0; \
+            memset(storage,0xA5,sizeof(storage)); \
+            if(opaque_reduce_##NAME(storage,x)!=expected||memcmp(storage,&x,sizeof(V))) return 39; \
+            for(size_t j=sizeof(V);j<sizeof(storage);++j) if(storage[j]!=0xA5) return 40; \
+        } \
+        return 0; \
+    }
+OPAQUE_REDUCE(D8,uint8_t,i8x8)
+OPAQUE_REDUCE(D1,uint64_t,i64x1)
+OPAQUE_REDUCE(Q8,uint8_t,i8x16)
+OPAQUE_REDUCE(Q16,uint16_t,i16x8)
+#undef OPAQUE_REDUCE
+
+
 
 
 #define STACK_ARGS float a,float b,float c,float d,float e,float f,float g,float h,float x,D1 y,Q8 z,float zz,uint8_t *out
@@ -190,6 +219,10 @@ static int vector_tests(void) {
     if ((op = opaque_eq_test_i64x1()) != 0) return op;
     if ((op = opaque_eq_test_i8x16()) != 0) return op;
     if ((op = opaque_eq_test_i16x8()) != 0) return op;
+    if ((op = opaque_reduce_test_i8x8()) != 0) return op;
+    if ((op = opaque_reduce_test_i64x1()) != 0) return op;
+    if ((op = opaque_reduce_test_i8x16()) != 0) return op;
+    if ((op = opaque_reduce_test_i16x8()) != 0) return op;
     return opaque_stack_test();
 }
 #endif
