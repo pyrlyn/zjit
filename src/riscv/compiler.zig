@@ -56,7 +56,7 @@ pub const Stats = struct { spills: u32 = 0, slots: u32 = 0 };
 /// Compiles `f` into `cb` through `a` (an `rv.AssemblerT(...)` RV64 instance on `cb`), not finalized.
 /// Functions with block parameters are first rewritten by `ir.Func.lowerBlockParams`.
 pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: Options) !Stats {
-    if (f0.hasArgAbi() or f0.vector_abi) return error.UnsupportedType;
+    if (f0.hasArgAbi() or f0.vector_abi or f0.hasVectorShapes()) return error.UnsupportedType;
     var scratch_bytes: [2048]u8 = undefined;
     var temp_alloc = @import("../core/scratch.zig").Scratch.init(&scratch_bytes, backing);
     const gpa = temp_alloc.allocator();

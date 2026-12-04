@@ -61,7 +61,7 @@ fn imm32(v: i64) i32 {
 
 /// Compiles `f` into `b` (an x86 Builder). Run passes and serialize separately, or use `compile`.
 pub fn lower(gpa: std.mem.Allocator, f0: *const ir.Func, b: *bld.Builder, opts: Options) !Stats {
-    if (f0.hasArgAbi() or f0.vector_abi) return error.UnsupportedType;
+    if (f0.hasArgAbi() or f0.vector_abi or f0.hasVectorShapes()) return error.UnsupportedType;
     try f0.verify();
     if (f0.params > ir.max_args) return error.TooManyParams;
     var lowered: ?ir.Func = if (f0.hasBlockEdges()) try f0.lowerBlockParams(gpa) else null;

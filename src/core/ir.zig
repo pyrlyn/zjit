@@ -109,6 +109,30 @@ pub const Type = enum {
         };
     }
 };
+/// Opaque integer vector payload metadata, separate from the legacy public Type enum.
+pub const VectorShape = enum {
+    i8x8,
+    i64x1,
+    i8x16,
+    i16x8,
+
+    pub fn bytes(shape: VectorShape) u8 {
+        return switch (shape) {
+            .i8x8, .i64x1 => 8,
+            .i8x16, .i16x8 => 16,
+        };
+    }
+    pub fn laneBits(shape: VectorShape) u8 {
+        return switch (shape) {
+            .i8x8, .i8x16 => 8,
+            .i16x8 => 16,
+            .i64x1 => 64,
+        };
+    }
+    pub fn lanes(shape: VectorShape) u8 {
+        return shape.bytes() * 8 / shape.laneBits();
+    }
+};
 pub const TArith = enum { add, sub, mul, div, min, max, @"and", @"or", xor };
 pub const FCond = enum { eq, ne, lt, le, gt, ge };
 /// Raw value of a vreg in the interpreter (scalars in the low bits).
@@ -489,6 +513,10 @@ pub const Func = struct {
     param_abi: []const ArgAbi = &.{},
     /// Explicit opt-in for existing 128-bit vector values crossing the AArch64 ABI.
     vector_abi: bool = false,
+    /// Optional VReg-indexed opaque shapes; missing trailing entries are null.
+    /// The carrier is v2i64; a shape is never inferred from the carrier alone.
+    vector_shapes: []const ?VectorShape = &.{},
+    ret_shape: ?VectorShape = null,
     ret_ty: Type = .i64,
     /// Second result type: the function returns pairs (`ret2`).
     ret2_ty: ?Type = null,
@@ -526,6 +554,13 @@ pub const Func = struct {
     }
     pub fn paramAbi(f: *const Func, i: usize) ArgAbi {
         return if (i < f.param_abi.len) f.param_abi[i] else .{};
+    }
+
+    pub fn hasVectorShapes(f: *const Func) bool {
+        return f.vector_shapes.len != 0 or f.ret_shape != null;
+    }
+    pub fn vectorShape(f: *const Func, v: VReg) ?VectorShape {
+        return if (v < f.vector_shapes.len) f.vector_shapes[v] else null;
     }
 
     /// True if this function explicitly requests the new argument ABI metadata.
@@ -573,7 +608,7 @@ pub const Func = struct {
         // Source positions name ops: passes that move ops would invalidate them.
         if (f.locs.items.len != 0) return true;
         if (f.ret_ty != .i64 or f.slots.items.len != 0 or f.symbols.items.len != 0) return true;
-        if (f.ret2_ty != null or f.sret_param or f.personality != no_sym or f.param_abi.len != 0 or f.vector_abi) return true;
+        if (f.ret2_ty != null or f.sret_param or f.personality != no_sym or f.param_abi.len != 0 or f.vector_abi or f.hasVectorShapes()) return true;
         for (f.param_types) |pt| if (pt != .i64) return true;
         for (f.blocks.items) |b| for (b.ops.items) |o| switch (o) {
             .slot, .addr, .landingpad => return true,
@@ -1136,6 +1171,7 @@ pub const Func = struct {
             out[i] = t_ orelse .i64; // never defined: reads as i64 0
             if (need) |want| if (out[i] != want) return error.TypeMismatch;
         }
+        if (f.hasVectorShapes()) try f.checkVectorShapes(out);
         for (f.param_abi, 0..) |a, i| if (a.narrow() and f.paramType(i) != .i64) return error.TypeMismatch;
         for (f.param_types) |pt| if (pt.isVector() and (!f.vector_abi or f.sret_param or f.ret2_ty != null)) return error.TypeMismatch;
         if ((f.ret2_ty orelse Type.i64).isVector() or (f.ret_ty.isVector() and (!f.vector_abi or f.sret_param or f.ret2_ty != null))) return error.TypeMismatch;
@@ -1147,6 +1183,43 @@ pub const Func = struct {
             else => {},
         };
         return out;
+    }
+
+    /// The initial opaque transport contract: no interpretation as legacy
+    /// vector lanes, no shape-changing copies and no shaped CFG edge lowering.
+    fn checkVectorShapes(f: *const Func, types: []const Type) TypeError!void {
+        if (!f.vector_abi or f.sret_param or f.ret2_ty != null or f.hasBlockEdges() or
+            f.vector_shapes.len > f.num_vregs) return error.TypeMismatch;
+        if (f.ret_shape != null and f.ret_ty != .v2i64) return error.TypeMismatch;
+        var has_shape = f.ret_shape != null;
+        for (f.vector_shapes, 0..) |shape, v| if (shape != null) {
+            has_shape = true;
+            if (types[v] != .v2i64) return error.TypeMismatch;
+        };
+        if (!has_shape) return error.TypeMismatch;
+        // Trailing nulls have no semantics; only explicit shapes serialize.
+        for (f.blocks.items) |b| for (b.ops.items) |o| {
+            const dshape = if (o.def()) |d| f.vectorShape(d) else null;
+            switch (o) {
+                .copy => |x| if (dshape != f.vectorShape(x.src)) return error.TypeMismatch,
+                .load => |x| if (f.vectorShape(x.base) != null or (dshape != null and x.ty != .v2i64)) return error.TypeMismatch,
+                .store => |x| if (f.vectorShape(x.base) != null or (f.vectorShape(x.src) != null and x.ty != .v2i64)) return error.TypeMismatch,
+                .ret => |v| if (f.vectorShape(v) != f.ret_shape) return error.TypeMismatch,
+                .call => |x| {
+                    var shaped = dshape != null;
+                    for (x.args) |v| shaped = shaped or f.vectorShape(v) != null;
+                    if (x.dst2 != no_vreg and f.vectorShape(x.dst2) != null) return error.TypeMismatch;
+                    if (shaped and (x.sret or x.dst2 != no_vreg or x.tls)) return error.TypeMismatch;
+                    if (x.indirect and f.vectorShape(x.args[0]) != null) return error.TypeMismatch;
+                },
+                else => {
+                    if (dshape != null) return error.TypeMismatch;
+                    var uses: [max_args]VReg = undefined;
+                    if (o.numUses() > uses.len) return error.TypeMismatch;
+                    for (o.uses(&uses)) |v| if (f.vectorShape(v) != null) return error.TypeMismatch;
+                },
+            }
+        };
     }
 
     pub fn hasBlockParams(f: *const Func) bool {
@@ -1172,6 +1245,7 @@ pub const Func = struct {
     /// `copy tmp_i = arg_i; copy param_i = tmp_i` (parallel assignment), and `cbra` edges
     /// that carry arguments go through a new edge block. Caller owns the result.
     pub fn lowerBlockParams(f: *const Func, gpa: std.mem.Allocator) !Func {
+        if (f.hasVectorShapes()) return error.Unsupported;
         var g = Func.init(gpa);
         errdefer g.deinit();
         g.name = try g.alloc().dupe(u8, f.name);
@@ -1270,6 +1344,10 @@ pub const Func = struct {
         if (f.sret_param) try out.appendSlice(gpa, " sret");
         try out.append(gpa, '\n');
         if (f.vector_abi) try out.appendSlice(gpa, "vector_abi\n");
+        for (f.vector_shapes, 0..) |shape, v| if (shape) |sh| {
+            try out.print(gpa, "vector_shape v{d} {s}\n", .{ v, @tagName(sh) });
+        };
+        if (f.ret_shape) |sh| try out.print(gpa, "vector_return {s}\n", .{@tagName(sh)});
         for (f.slots.items) |s| try out.print(gpa, "slot {d} {d}\n", .{ s.size, s.@"align" });
         if (f.personality != no_sym) try out.print(gpa, "personality @{s}\n", .{f.symName(f.personality).name});
         for (f.blocks.items, 0..) |b, bi| {
@@ -1545,6 +1623,7 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
         }
     }
     var cur: ?u32 = null;
+    var vector_shapes: std.ArrayList(?VectorShape) = .empty;
     for (lines.items) |line| {
         if (line[line.len - 1] == ':') {
             // Pass 1 skipped one-character lines (a lone ':'): not a block header.
@@ -1606,6 +1685,25 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
         if (std.mem.eql(u8, first, "vector_abi") and cur == null) {
             if (f.vector_abi or it.next() != null) return error.Syntax;
             f.vector_abi = true;
+            continue;
+        }
+        if (std.mem.eql(u8, first, "vector_shape") and cur == null) {
+            const v = try parseVReg(it.next());
+            const sh = std.meta.stringToEnum(VectorShape, it.next() orelse return error.Syntax) orelse return error.Syntax;
+            if (it.next() != null) return error.Syntax;
+            if (v >= vector_shapes.items.len) {
+                const old = vector_shapes.items.len;
+                try vector_shapes.resize(f.alloc(), @as(usize, v) + 1);
+                @memset(vector_shapes.items[old..], null);
+            }
+            if (vector_shapes.items[v] != null) return error.Syntax;
+            vector_shapes.items[v] = sh;
+            continue;
+        }
+        if (std.mem.eql(u8, first, "vector_return") and cur == null) {
+            if (f.ret_shape != null) return error.Syntax;
+            f.ret_shape = std.meta.stringToEnum(VectorShape, it.next() orelse return error.Syntax) orelse return error.Syntax;
+            if (it.next() != null) return error.Syntax;
             continue;
         }
         if (std.mem.eql(u8, first, "personality") and cur == null) {
@@ -1751,6 +1849,8 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
         if (it.next() != null) return error.Syntax;
         try f.emit(blk, op);
     }
+    if (vector_shapes.items.len > f.num_vregs) return error.BadVReg;
+    f.vector_shapes = vector_shapes.items;
     return f;
 }
 
@@ -1762,7 +1862,7 @@ pub fn interpret(f: *const Func, args: []const i64, max_steps: usize) !i64 {
 
 /// Interpreter with caller-owned scratch allocation, for embedding in foreign runtimes.
 pub fn interpretWithAllocator(gpa: std.mem.Allocator, f: *const Func, args: []const i64, max_steps: usize) !i64 {
-    if (f.hasArgAbi() or f.vector_abi) return error.Unsupported;
+    if (f.hasArgAbi() or f.vector_abi or f.hasVectorShapes()) return error.Unsupported;
     const regs = try gpa.alloc(Val, @max(f.num_vregs, 1));
     defer gpa.free(regs);
     @memset(regs, 0);
@@ -2819,4 +2919,41 @@ test "ir: vector ABI is explicit, round trips, and preserves legacy refusals" {
     var bad_call = try parse(t.allocator, "func f 1 v2i64\nvector_abi\ne:\n  v1, v2 = call.v2i64.i64 @x v0\n  ret v2\n");
     defer bad_call.deinit();
     try t.expectError(error.TypeMismatch, bad_call.typeCheck(t.allocator));
+}
+
+test "ir: opaque vector shape metadata roundtrip allows only transport" {
+    const src = "func f 2 i64 v2i64 -> v2i64\nvector_abi\nvector_shape v1 i8x8\nvector_shape v2 i8x8\nvector_shape v3 i8x8\nvector_return i8x8\ne:\n  v2 = copy v1\n  store.v2i64 v0 0 v2\n  v3 = load.v2i64 v0 0\n  ret v3\n";
+    var f = try parse(t.allocator, src);
+    defer f.deinit();
+    const types = try f.verifyTypeCheck(t.allocator);
+    defer t.allocator.free(types);
+    try t.expect(f.needsObject() and f.hasVectorShapes());
+    try t.expectEqual(@as(?VectorShape, .i8x8), f.vectorShape(3));
+    try t.expectEqual(@as(?VectorShape, null), f.vectorShape(0));
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(t.allocator);
+    try f.print(t.allocator, &out);
+    try t.expectEqualStrings(src, out.items);
+    try t.expectError(error.Unsupported, f.lowerBlockParams(t.allocator));
+    try t.expectError(error.Unsupported, interpret(&f, &.{ 0, 0 }, 20));
+}
+
+test "ir: opaque vector metadata rejects invalid shapes and legacy lane operations" {
+    const bad = [_][]const u8{
+        "func f 1 i64\nvector_abi\nvector_shape v0 i8x8\ne:\n  ret v0\n",
+        "func f 1 v2i64 -> v2i64\nvector_shape v0 i8x8\nvector_return i8x8\ne:\n  ret v0\n",
+        "func f 1 v2i64 -> v2i64\nvector_abi\nvector_shape v0 i8x8\nvector_return i64x1\ne:\n  ret v0\n",
+        "func f 1 v2i64 -> v2i64\nvector_abi\nvector_shape v0 i8x8\nvector_return i8x8\ne:\n  v1 = copy v0\n  ret v1\n",
+        "func f 1 v2i64 -> v2i64\nvector_abi\nvector_shape v0 i8x8\nvector_shape v1 i8x8\nvector_return i8x8\ne:\n  v1 = add.v2i64 v0 v0\n  ret v1\n",
+        "func f 1 v2i64\nvector_abi\nvector_shape v0 i64x1\ne:\n  v1 = extract.v2i64 v0 0\n  ret v1\n",
+        "func f 1 v2i64 -> v2i64\nvector_abi\nvector_shape v0 i8x8\nvector_return i8x8\ne:\n  br next v0\nnext(v1):\n  ret v1\n",
+    };
+    for (bad) |src| {
+        var f = try parse(t.allocator, src);
+        defer f.deinit();
+        try t.expectError(error.TypeMismatch, f.verifyTypeCheck(t.allocator));
+    }
+    try t.expectError(error.Syntax, parse(t.allocator, "func f 1 v2i64\nvector_abi\nvector_shape v0 i8x8\nvector_shape v0 i64x1\ne:\n  ret v0\n"));
+    try t.expectError(error.Syntax, parse(t.allocator, "func f 1 v2i64\nvector_return i8x8\nvector_return i64x1\ne:\n  ret v0\n"));
+    try t.expectError(error.BadVReg, parse(t.allocator, "func f 1 v2i64\nvector_shape v1 i8x8\ne:\n  ret v0\n"));
 }

@@ -39,7 +39,7 @@ pub const Program = if (enabled) @import("llvm_enabled.zig").Program else struct
 pub fn prepare(gpa: std.mem.Allocator, f: *const ir.Func, options: Options, diag: *Diagnostic) Error!Program {
     diag.len = 0;
     if (comptime enabled) {
-        if (f.hasArgAbi() or f.vector_abi) return error.UnsupportedIr;
+        if (f.hasArgAbi() or f.vector_abi or f.hasVectorShapes()) return error.UnsupportedIr;
         return @import("llvm_enabled.zig").prepare(gpa, f, options, diag);
     }
     diag.set("LLVM backend not built; rebuild with -Dllvm-prefix=PREFIX");
@@ -57,6 +57,14 @@ test "optional LLVM backend refuses opt-in narrow ABI metadata" {
 test "optional LLVM backend refuses opt-in vector ABI metadata" {
     const t = std.testing;
     var f = try ir.parse(t.allocator, "func vector 1 v2i64 -> v2i64\nvector_abi\ne:\n  ret v0\n");
+    defer f.deinit();
+    var diag: Diagnostic = .{};
+    try t.expectError(if (enabled) error.UnsupportedIr else error.BackendNotBuilt, prepare(t.allocator, &f, .{}, &diag));
+}
+
+test "optional LLVM backend rejects opaque shape metadata" {
+    const t = std.testing;
+    var f = try ir.parse(t.allocator, "func f 1 v2i64 -> v2i64\nvector_abi\nvector_shape v0 i64x1\nvector_return i64x1\ne:\n  ret v0\n");
     defer f.deinit();
     var diag: Diagnostic = .{};
     try t.expectError(if (enabled) error.UnsupportedIr else error.BackendNotBuilt, prepare(t.allocator, &f, .{}, &diag));

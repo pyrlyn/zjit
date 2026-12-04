@@ -186,6 +186,126 @@ const vector_funcs = [_]struct { name: []const u8, src: []const u8 }{
     \\  v12 = add.v2i64 v11 v0
     \\  ret v12
     },
+    .{ .name = "opaque_turn_i8x8", .src =
+    \\func opaque_turn_i8x8 2 i64 v2i64 -> v2i64
+    \\vector_abi
+    \\vector_shape v1 i8x8
+    \\vector_shape v2 i8x8
+    \\vector_return i8x8
+    \\e:
+    \\  store.v2i64 v0 8 v1
+    \\  v2 = load.v2i64 v0 8
+    \\  ret v2
+    },
+    .{ .name = "opaque_call_i8x8", .src =
+    \\func opaque_call_i8x8 3 i64 v2i64 v2i64 -> v2i64
+    \\vector_abi
+    \\vector_shape v1 i8x8
+    \\vector_shape v2 i8x8
+    \\vector_shape v3 i8x8
+    \\vector_shape v4 i8x8
+    \\vector_return i8x8
+    \\e:
+    \\  v3 = call.v2i64 *v0 v1 v2
+    \\  v4 = call.v2i64 @opaque_stock_i8x8 v3 v1
+    \\  ret v4
+    },
+    .{ .name = "opaque_turn_i64x1", .src =
+    \\func opaque_turn_i64x1 2 i64 v2i64 -> v2i64
+    \\vector_abi
+    \\vector_shape v1 i64x1
+    \\vector_shape v2 i64x1
+    \\vector_return i64x1
+    \\e:
+    \\  store.v2i64 v0 8 v1
+    \\  v2 = load.v2i64 v0 8
+    \\  ret v2
+    },
+    .{ .name = "opaque_call_i64x1", .src =
+    \\func opaque_call_i64x1 3 i64 v2i64 v2i64 -> v2i64
+    \\vector_abi
+    \\vector_shape v1 i64x1
+    \\vector_shape v2 i64x1
+    \\vector_shape v3 i64x1
+    \\vector_shape v4 i64x1
+    \\vector_return i64x1
+    \\e:
+    \\  v3 = call.v2i64 *v0 v1 v2
+    \\  v4 = call.v2i64 @opaque_stock_i64x1 v3 v1
+    \\  ret v4
+    },
+    .{ .name = "opaque_turn_i8x16", .src =
+    \\func opaque_turn_i8x16 2 i64 v2i64 -> v2i64
+    \\vector_abi
+    \\vector_shape v1 i8x16
+    \\vector_shape v2 i8x16
+    \\vector_return i8x16
+    \\e:
+    \\  store.v2i64 v0 8 v1
+    \\  v2 = load.v2i64 v0 8
+    \\  ret v2
+    },
+    .{ .name = "opaque_call_i8x16", .src =
+    \\func opaque_call_i8x16 3 i64 v2i64 v2i64 -> v2i64
+    \\vector_abi
+    \\vector_shape v1 i8x16
+    \\vector_shape v2 i8x16
+    \\vector_shape v3 i8x16
+    \\vector_shape v4 i8x16
+    \\vector_return i8x16
+    \\e:
+    \\  v3 = call.v2i64 *v0 v1 v2
+    \\  v4 = call.v2i64 @opaque_stock_i8x16 v3 v1
+    \\  ret v4
+    },
+    .{ .name = "opaque_turn_i16x8", .src =
+    \\func opaque_turn_i16x8 2 i64 v2i64 -> v2i64
+    \\vector_abi
+    \\vector_shape v1 i16x8
+    \\vector_shape v2 i16x8
+    \\vector_return i16x8
+    \\e:
+    \\  store.v2i64 v0 8 v1
+    \\  v2 = load.v2i64 v0 8
+    \\  ret v2
+    },
+    .{ .name = "opaque_call_i16x8", .src =
+    \\func opaque_call_i16x8 3 i64 v2i64 v2i64 -> v2i64
+    \\vector_abi
+    \\vector_shape v1 i16x8
+    \\vector_shape v2 i16x8
+    \\vector_shape v3 i16x8
+    \\vector_shape v4 i16x8
+    \\vector_return i16x8
+    \\e:
+    \\  v3 = call.v2i64 *v0 v1 v2
+    \\  v4 = call.v2i64 @opaque_stock_i16x8 v3 v1
+    \\  ret v4
+    },
+    .{ .name = "opaque_stack", .src =
+    \\func opaque_stack 13 f32 f32 f32 f32 f32 f32 f32 f32 f32 v2i64 v2i64 f32 i64 -> v2i64
+    \\vector_abi
+    \\vector_shape v9 i64x1
+    \\vector_shape v10 i8x16
+    \\vector_return i64x1
+    \\e:
+    \\  store.f32 v12 0 v8
+    \\  store.v2i64 v12 8 v9
+    \\  store.v2i64 v12 16 v10
+    \\  store.f32 v12 32 v11
+    \\  ret v9
+    },
+    .{ .name = "opaque_stack_call", .src =
+    \\func opaque_stack_call 13 f32 f32 f32 f32 f32 f32 f32 f32 f32 v2i64 v2i64 f32 i64 -> v2i64
+    \\vector_abi
+    \\vector_shape v9 i64x1
+    \\vector_shape v10 i8x16
+    \\vector_shape v13 i64x1
+    \\vector_return i64x1
+    \\e:
+    \\  v13 = call.v2i64 @opaque_stack_stock v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12
+    \\  ret v13
+    },
 };
 
 pub fn main(init: std.process.Init) !void {

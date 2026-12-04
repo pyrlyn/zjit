@@ -89,6 +89,7 @@ pub fn snapshot(counters: Counters) opt.Profile {
 /// Deep copy of `f` (names, ops, argument and parameter slices) in a new arena owned by the
 /// caller; `f` is only read.
 pub fn clone(gpa: std.mem.Allocator, f: *const ir.Func) !ir.Func {
+    if (f.hasVectorShapes()) return error.Unsupported;
     var g = ir.Func.init(gpa);
     errdefer g.deinit();
     const a = g.alloc();

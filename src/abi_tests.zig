@@ -734,3 +734,77 @@ test "abi: public integer lower entrypoints refuse narrow metadata before emissi
     try t.expectError(error.UnsupportedType, @import("riscv/compiler.zig").lower(t.allocator, &f, assembler, .{}));
     try t.expectEqual(@as(usize, 0), cb.offset());
 }
+
+test "abi: opaque shape metadata refuses unsupported emitters before code" {
+    var f = try ir.parse(t.allocator, "func f 1 v2i64 -> v2i64\nvector_abi\nvector_shape v0 i64x1\nvector_return i64x1\ne:\n  ret v0\n");
+    defer f.deinit();
+    if (opts.aarch64) {
+        var cb = CodeBuffer.init(t.allocator);
+        defer cb.deinit();
+        try t.expectError(error.UnsupportedType, @import("aarch64/compiler.zig").lower(t.allocator, &f, @import("aarch64/assembler.zig").Assembler.init(&cb), .{ .apple = false }));
+        try t.expectEqual(@as(usize, 0), cb.offset());
+        // A malformed shape must also refuse on the new supported target.
+        f.ret_shape = .i8x8;
+        try t.expectError(error.TypeMismatch, @import("aarch64/compiler.zig").lower(t.allocator, &f, @import("aarch64/assembler.zig").Assembler.init(&cb), .{ .apple = true }));
+        try t.expectEqual(@as(usize, 0), cb.offset());
+        f.ret_shape = .i64x1;
+    }
+    if (opts.x86_64) {
+        var b = @import("x86_64/builder.zig").Builder.init(t.allocator);
+        defer b.deinit();
+        try t.expectError(error.UnsupportedType, @import("x86_64/compiler.zig").lower(t.allocator, &f, &b, .{}));
+        try t.expectEqual(@as(usize, 0), b.count());
+        var b32 = @import("x86/builder.zig").Builder.init(t.allocator);
+        defer b32.deinit();
+        try t.expectError(error.UnsupportedType, @import("x86/compiler.zig").lower(t.allocator, &f, &b32, .{}));
+        try t.expectEqual(@as(usize, 0), b32.count());
+    }
+    var cb = CodeBuffer.init(t.allocator);
+    defer cb.deinit();
+    try t.expectError(error.UnsupportedType, @import("riscv/compiler.zig").lower(t.allocator, &f, @import("riscv/assembler.zig").Assembler.init(&cb), .{}));
+    try t.expectEqual(@as(usize, 0), cb.offset());
+}
+
+test "abi: opaque Apple D/Q transport all shapes with exact memory and calls" {
+    if (!can_run or builtin.cpu.arch != .aarch64 or !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    inline for (.{
+        .{ @Vector(8, u8), "i8x8", .{ 0xFC, 0x93, 0x78, 0x4B, 0x12, 0xA5, 0x80, 0xFF } },
+        .{ @Vector(1, u64), "i64x1", .{0xFEDCBA9876543210} },
+        .{ @Vector(16, u8), "i8x16", .{ 0xFF, 0x19, 0x38, 0x57, 0x76, 0x95, 0xB4, 0xD3, 0xF2, 0x11, 0x30, 0x4F, 0x6E, 0x8D, 0xAC, 0xCB } },
+        .{ @Vector(8, u16), "i16x8", .{ 0xFFFF, 0x9876, 0xABCD, 0x1234, 0xF005, 0x8806, 0x7007, 0x6008 } },
+    }) |item| {
+        const V = item[0];
+        const sh = item[1];
+        const a: V = item[2];
+        const b: V = @splat(7);
+        const Case = struct {
+            fn mix(x: V, y: V) callconv(.c) V {
+                return x ^ y;
+            }
+        };
+        for ([_]Spill{ .regs, .spill }) |sp| {
+            var f = try ir.parse(t.allocator, "func turn 2 i64 v2i64 -> v2i64\nvector_abi\nvector_shape v1 " ++ sh ++ "\nvector_shape v2 " ++ sh ++ "\nvector_shape v3 " ++ sh ++ "\nvector_return " ++ sh ++ "\ne:\n  v2 = copy v1\n  store.v2i64 v0 8 v2\n  v3 = load.v2i64 v0 8\n  ret v3\n");
+            defer f.deinit();
+            var cb = CodeBuffer.init(t.allocator);
+            defer cb.deinit();
+            const fun = try compileFor(&f, &cb, sp);
+            defer fun.release();
+            const p = fun.ptr(*const fn (usize, V) callconv(.c) V);
+            var storage: [40]u8 align(16) = @splat(0xA5);
+            try t.expectEqual(a, p(@intFromPtr(&storage), a));
+            const raw: [@sizeOf(V)]u8 = @bitCast(a);
+            try t.expectEqualSlices(u8, &raw, storage[8 .. 8 + @sizeOf(V)]);
+            for (storage[0..8]) |v| try t.expectEqual(@as(u8, 0xA5), v);
+            for (storage[8 + @sizeOf(V) ..]) |v| try t.expectEqual(@as(u8, 0xA5), v);
+
+            var caller = try parseWith("func call 3 i64 v2i64 v2i64 -> v2i64\nvector_abi\nvector_shape v1 " ++ sh ++ "\nvector_shape v2 " ++ sh ++ "\nvector_shape v3 " ++ sh ++ "\nvector_shape v4 " ++ sh ++ "\nvector_return " ++ sh ++ "\ne:\n  v3 = call.v2i64 *v0 v1 v2\n  v4 = call.v2i64 @0 v3 v1\n  ret v4\n", &.{@intFromPtr(&Case.mix)});
+            defer caller.deinit();
+            var ccb = CodeBuffer.init(t.allocator);
+            defer ccb.deinit();
+            const cf = try compileFor(&caller, &ccb, sp);
+            defer cf.release();
+            const q = cf.ptr(*const fn (usize, V, V) callconv(.c) V);
+            try t.expectEqual(b, q(@intFromPtr(&Case.mix), a, b));
+        }
+    }
+}
