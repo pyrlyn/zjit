@@ -849,3 +849,51 @@ test "abi: opaque D/Q splat and exact bitwise runtime" {
         }
     }
 }
+
+test "abi: opaque D/Q equality masks all lane bits in register and spill modes" {
+    if (!can_run or builtin.cpu.arch != .aarch64 or !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    inline for (.{
+        .{ @Vector(8, u8), "i8x8" },
+        .{ @Vector(1, u64), "i64x1" },
+        .{ @Vector(16, u8), "i8x16" },
+        .{ @Vector(8, u16), "i16x8" },
+    }) |item| {
+        const V = item[0];
+        const sh = item[1];
+        const Lane = @typeInfo(V).vector.child;
+        var f = try ir.parse(t.allocator, "func f 3 i64 v2i64 v2i64 -> v2i64\nvector_abi\nvector_shape v1 " ++ sh ++ "\nvector_shape v2 " ++ sh ++ "\nvector_shape v3 " ++ sh ++ "\nvector_shape v4 " ++ sh ++ "\nvector_shape v5 " ++ sh ++ "\nvector_return " ++ sh ++ "\ne:\n  v3 = fcmp.v2i64 eq v1 v2\n  store.v2i64 v0 0 v3\n  v4 = fcmp.v2i64 eq v1 v1\n  store.v2i64 v0 16 v4\n  v5 = and.v2i64 v3 v4\n  ret v5\n");
+        defer f.deinit();
+        for ([_]Spill{ .regs, .spill }) |sp| {
+            var cb = CodeBuffer.init(t.allocator);
+            defer cb.deinit();
+            const fun = try compileFor(&f, &cb, sp);
+            defer fun.release();
+            const p = fun.ptr(*const fn (usize, V, V) callconv(.c) V);
+            var rng = std.Random.DefaultPrng.init(15);
+            for (0..@typeInfo(V).vector.len + 2) |position| {
+                var raw: [@sizeOf(V)]u8 = undefined;
+                rng.random().bytes(&raw);
+                const a: V = @bitCast(raw);
+                const Lanes = [@typeInfo(V).vector.len]Lane;
+                const al: Lanes = @bitCast(a);
+                var bl = al;
+                if (position < al.len) {
+                    bl[position] ^= @as(Lane, 1) << (@bitSizeOf(Lane) - 1);
+                } else if (position == al.len) {
+                    for (&bl) |*v| v.* = ~v.*;
+                }
+                const b: V = @bitCast(bl);
+                var mask_lanes: Lanes = undefined;
+                for (0..al.len) |i| mask_lanes[i] = if (al[i] == bl[i]) std.math.maxInt(Lane) else 0;
+                const expected: V = @bitCast(mask_lanes);
+                var bytes: [32]u8 align(16) = @splat(0xA5);
+                try t.expectEqual(expected, p(@intFromPtr(&bytes), a, b));
+                const mask: [@sizeOf(V)]u8 = @bitCast(expected);
+                try t.expectEqualSlices(u8, &mask, bytes[0..@sizeOf(V)]);
+                for (bytes[16 .. 16 + @sizeOf(V)]) |v| try t.expectEqual(@as(u8, 0xFF), v);
+                for (bytes[@sizeOf(V)..16]) |v| try t.expectEqual(@as(u8, 0xA5), v);
+                for (bytes[16 + @sizeOf(V) ..]) |v| try t.expectEqual(@as(u8, 0xA5), v);
+            }
+        }
+    }
+}

@@ -29,6 +29,7 @@
 //!   vD = fconst.<f32|f64> <float>          vD = <add|sub|mul|div|min|max|and|or|xor>.<type> vA vB
 //!     (`<float>` may be `bits:<int>`, the raw bit pattern: how NaNs are printed)
 //!   vD = fcmp.<f32|f64> <eq|ne|lt|le|gt|ge> vA vB   (i64 0/1; ordered, false on NaN except ne)
+//!   vD = fcmp.v2i64 eq vA vB  (opt-in identical opaque vector shapes; all-ones/zero lanes)
 //!   vD = cvt.<to>.<from> vA        (i64 <-> f32/f64, f32 <-> f64; float -> i64 truncates)
 //!   vD = splat.<vector> vA         vD = extract.<vector> vA <lane>   (lane scalar: i64/f32/f64)
 //!   vD = load.<type> vA <disp>     store.<type> vA <disp> vB
@@ -233,6 +234,8 @@ pub const Op = union(enum) {
     fconst: struct { dst: VReg, ty: Type, bits: u64 },
     /// Typed arithmetic on f32/f64 or vector values (both operands and the result of `ty`).
     typed: struct { op: TArith, ty: Type, dst: VReg, a: VReg, b: VReg },
+    /// Scalar FP comparison, or explicitly shaped opaque integer equality
+    /// (vector mask, only .eq with v2i64 carrier and equal shapes).
     fcmp: struct { cond: FCond, ty: Type, dst: VReg, a: VReg, b: VReg },
     cvt: struct { to: Type, from: Type, dst: VReg, src: VReg },
     splat: struct { ty: Type, dst: VReg, src: VReg },
@@ -1049,8 +1052,14 @@ pub const Func = struct {
                 .fcmp => |x| {
                     if (V and (x.a >= n or x.b >= n or x.dst >= n)) return error.BadVReg;
                     if (T) {
-                        _ = try set(ty, x.dst, .i64);
-                        if (x.ty != .f32 and x.ty != .f64) return error.TypeMismatch;
+                        if (x.ty == .v2i64) {
+                            const shape = f.vectorShape(x.dst) orelse return error.TypeMismatch;
+                            if (x.cond != .eq or f.vectorShape(x.a) != shape or f.vectorShape(x.b) != shape) return error.TypeMismatch;
+                            _ = try set(ty, x.dst, .v2i64);
+                        } else {
+                            _ = try set(ty, x.dst, .i64);
+                            if (x.ty != .f32 and x.ty != .f64) return error.TypeMismatch;
+                        }
                         try C.is(ty, required, x.a, x.ty);
                         try C.is(ty, required, x.b, x.ty);
                     }
@@ -1203,6 +1212,13 @@ pub const Func = struct {
             switch (o) {
                 .copy => |x| if (dshape != f.vectorShape(x.src)) return error.TypeMismatch,
                 .splat => |x| if (f.vectorShape(x.src) != null or (dshape != null and x.ty != .v2i64)) return error.TypeMismatch,
+                .fcmp => |x| {
+                    const sa = f.vectorShape(x.a);
+                    const sb = f.vectorShape(x.b);
+                    if (dshape != null or sa != null or sb != null) {
+                        if (dshape == null or sa != dshape or sb != dshape or x.ty != .v2i64 or x.cond != .eq) return error.TypeMismatch;
+                    }
+                },
                 .typed => |x| {
                     const sa = f.vectorShape(x.a);
                     const sb = f.vectorShape(x.b);
@@ -2983,6 +2999,30 @@ test "ir: opaque splat and same-shape bitwise only" {
     };
     for (bad) |src| {
         var g = try parse(t.allocator, src);
+        defer g.deinit();
+        try t.expectError(error.TypeMismatch, g.verifyTypeCheck(t.allocator));
+    }
+}
+
+test "ir: opaque equality is opt-in and requires identical explicit shapes" {
+    const src = "func f 2 v2i64 v2i64 -> v2i64\nvector_abi\nvector_shape v0 i8x8\nvector_shape v1 i8x8\nvector_shape v2 i8x8\nvector_return i8x8\ne:\n  v2 = fcmp.v2i64 eq v0 v1\n  ret v2\n";
+    var f = try parse(t.allocator, src);
+    defer f.deinit();
+    const types = try f.verifyTypeCheck(t.allocator);
+    defer t.allocator.free(types);
+    try t.expectEqual(Type.v2i64, types[2]);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(t.allocator);
+    try f.print(t.allocator, &out);
+    try t.expectEqualStrings(src, out.items);
+    const bad = [_][]const u8{
+        "func f 2 v2i64 v2i64 -> v2i64\nvector_abi\ne:\n  v2 = fcmp.v2i64 eq v0 v1\n  ret v2\n",
+        "func f 2 v2i64 v2i64 -> v2i64\nvector_abi\nvector_shape v0 i8x8\nvector_shape v1 i64x1\nvector_shape v2 i8x8\nvector_return i8x8\ne:\n  v2 = fcmp.v2i64 eq v0 v1\n  ret v2\n",
+        "func f 2 v2i64 v2i64 -> v2i64\nvector_abi\nvector_shape v0 i8x8\nvector_shape v1 i8x8\nvector_shape v2 i8x8\nvector_return i8x8\ne:\n  v2 = fcmp.v2i64 ne v0 v1\n  ret v2\n",
+        "func f 2 v2i64 v2i64 -> v2i64\nvector_abi\nvector_shape v0 i8x8\nvector_shape v1 i8x8\ne:\n  v2 = fcmp.v2i64 eq v0 v1\n  ret v2\n",
+    };
+    for (bad) |text| {
+        var g = try parse(t.allocator, text);
         defer g.deinit();
         try t.expectError(error.TypeMismatch, g.verifyTypeCheck(t.allocator));
     }

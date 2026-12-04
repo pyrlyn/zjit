@@ -128,3 +128,35 @@ same pinned Tokio workload. These are candidate operations, not
 a predicted coverage improvement: actual consumer selection and
 measurements are a separate task. Equality, reduction, lane bitmask,
 shuffles, casts and ordinary SIMD arithmetic are not enabled here.
+
+## Separate operation stage: exact integer equality mask (Apple ARM64)
+
+A new opt-in form, previously rejected by validation, uses existing
+`fcmp.v2i64 eq` with explicit identical opaque shapes on both operands
+and destination. It yields the declared vector result (true lane =
+all bits one, false lane = zero), not scalar 0/1. No public Type, Op,
+TArith or FCond tag, struct field, function signature or old textual
+form changes. Scalar f32/f64 comparisons and their unordered/NaN
+semantics remain unchanged. Only `eq` on the four exact opaque integer
+shapes is accepted; no arbitrary predicate, mixed shapes, implicit
+carrier shape, float vector, or other targets/providers. The result
+is allocated in the FP/vector class, including under forced spills,
+and still uses exact 8/16-byte memory/ABI boundaries.
+
+The independent Apple assembler produced four verified CMEQ encodings
+for D8, Q8, Q16 and D1 (scalar D comparison). Tests compare each
+lane's full mask, flipping a single high bit across every lane as
+well as all-equal/all-different cases; default and forced-spill
+allocation, raw payload comparisons, live masks reused by bitwise
+ops and adjacent D sentinels. Focused local test-core 16/16;
+test-objects 16/16 including native Mach-O runtime; separate Apple
+Clang -O2 -Wall -Wextra -Werror C compile and C++ link against that
+object ran `ok 45 1` with the independent C lane oracle.
+Hosted exact-head full regression required before consumer pin.
+
+ZRust measured 105 `simd_eq` occurrences, many with other blockers.
+This is not a guaranteed coverage increase. Reduction is separate:
+Rust's LLVM implementation reads each lane's sign bit, not whether
+the entire lane equals all ones, so `reduce_all` needs its own exact
+mask-reduction semantics, validation and independent oracle. Other
+predicates, shuffle, bitmask and general arithmetic remain refused.
