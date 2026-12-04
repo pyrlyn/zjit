@@ -45,19 +45,32 @@ pub fn place(conv: Conv, tys: []const ir.Type, out: []Place) u32 {
 /// On Apple AArch64 narrow GP values take their stated natural stack width.
 /// Callers must verify length and integer-only metadata before placement.
 pub fn placeWithArgAbi(conv: Conv, tys: []const ir.Type, metas: []const ir.ArgAbi, out: []Place) u32 {
+    return placeImpl(conv, tys, metas, out, false);
+}
+
+/// Opt-in AArch64 short-vector ABI. Existing `place` and `placeWithArgAbi`
+/// retain scalar classification. All current IR vector types are 16 bytes.
+pub fn placeAarch64Vector(apple: bool, tys: []const ir.Type, metas: []const ir.ArgAbi, out: []Place) u32 {
+    return placeImpl(if (apple) .apple_arm64 else .aapcs64, tys, metas, out, true);
+}
+
+fn placeImpl(conv: Conv, tys: []const ir.Type, metas: []const ir.ArgAbi, out: []Place, comptime vectors: bool) u32 {
     std.debug.assert(metas.len == 0 or metas.len == tys.len);
     var ng: u8 = 0;
     var nf: u8 = 0;
     var off: u32 = 0;
     for (tys, out[0..tys.len], 0..) |tp, *p, i| {
-        if (isFp(tp) and nf < conv.fp) {
+        const fp = isFp(tp) or (vectors and tp.isVector());
+        if (fp and nf < conv.fp) {
             p.* = .{ .fp = nf };
             nf += 1;
-        } else if (!isFp(tp) and ng < conv.gp) {
+        } else if (!fp and ng < conv.gp) {
             p.* = .{ .gp = ng };
             ng += 1;
         } else {
-            const size: u32 = if (conv.natural_stack)
+            const size: u32 = if (vectors and tp.isVector())
+                tp.size()
+            else if (conv.natural_stack)
                 if (metas.len != 0 and metas[i].narrow()) metas[i].width.bytes() else tp.size()
             else
                 stack_slot;
@@ -124,4 +137,20 @@ test "abi: opt-in packed integer widths leave legacy placements unchanged" {
     // The lower-level layout API retains ordinary AAPCS64 slot placement.
     try t.expectEqual(@as(u32, 40), placeWithArgAbi(.aapcs64, &tys, &metas, &out));
     try t.expectEqual(old, out);
+}
+
+test "abi: opt-in AArch64 128-bit vectors share FP registers and use aligned stack slots" {
+    const tys = [_]ir.Type{ .v2i64, .f32, .v4f32, .v4i32, .v2f64, .f64, .v2i64, .v4i32, .i64, .f32, .v2i64, .f64 };
+    var placements: [tys.len]Place = undefined;
+    try t.expectEqual(@as(u32, 40), placeAarch64Vector(true, &tys, &.{}, &placements));
+    for (0..8) |i| try t.expectEqual(Place{ .fp = @intCast(i) }, placements[i]);
+    try t.expectEqual(Place{ .gp = 0 }, placements[8]);
+    try t.expectEqual(Place{ .stack = 0 }, placements[9]);
+    try t.expectEqual(Place{ .stack = 16 }, placements[10]);
+    try t.expectEqual(Place{ .stack = 32 }, placements[11]);
+    try t.expectEqual(@as(u32, 40), placeAarch64Vector(false, &tys, &.{}, &placements));
+    try t.expectEqual(Place{ .stack = 16 }, placements[10]);
+    // No new interpretation for clients of the legacy scalar classifier.
+    try t.expect(!isFp(.v2i64));
+    try t.expectEqual(Place{ .gp = 0 }, results(.v2i64, null)[0]);
 }

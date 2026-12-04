@@ -1352,14 +1352,14 @@ fn conv(opts: Options) abi.Conv {
 
 /// Places the arguments of typed call `x`: `places[i]` for `x.params()[i]`; an indirect
 /// result address goes to x8. Returns the size of the stack argument area.
-fn callPlaces(cv: abi.Conv, types: []const ir.Type, x: anytype, places: *[ir.max_args]abi.Place) u32 {
+fn callPlaces(cv: abi.Conv, vector_abi: bool, types: []const ir.Type, x: anytype, places: *[ir.max_args]abi.Place) u32 {
     const ps = x.params();
     var tys: [ir.max_args]ir.Type = undefined;
     for (ps, 0..) |v, i| tys[i] = types[v];
     const first: usize = @intFromBool(x.sret);
     if (x.sret) places[0] = .{ .gp = s2 };
     const metas = if (x.arg_abi.len == 0) x.arg_abi else x.arg_abi[first..];
-    return abi.placeWithArgAbi(cv, tys[first..ps.len], metas, places[first..]);
+    return if (vector_abi) abi.placeAarch64Vector(cv.natural_stack, tys[first..ps.len], metas, places[first..]) else abi.placeWithArgAbi(cv, tys[first..ps.len], metas, places[first..]);
 }
 
 /// Places the parameters of `f` (`places.len == f.params`), as `callPlaces`.
@@ -1369,7 +1369,7 @@ fn paramPlaces(cv: abi.Conv, f: *const ir.Func, places: []abi.Place) void {
     const first: usize = @intFromBool(f.sret_param);
     if (f.sret_param) places[0] = .{ .gp = s2 };
     const metas = if (f.param_abi.len == 0) f.param_abi else f.param_abi[first..];
-    _ = abi.placeWithArgAbi(cv, tys[first..f.params], metas, places[first..]);
+    _ = if (f.vector_abi) abi.placeAarch64Vector(cv.natural_stack, tys[first..f.params], metas, places[first..]) else abi.placeWithArgAbi(cv, tys[first..f.params], metas, places[first..]);
 }
 
 const insn_bytes = 4;
@@ -1393,7 +1393,7 @@ fn callSite(gpa: std.mem.Allocator, u: *unwind.Info, f: *const ir.Func, x: anyty
 const typed_call_words = 16;
 
 pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: Options) !Stats {
-    if (!opts.apple and f0.hasArgAbi()) return error.UnsupportedType;
+    if (!opts.apple and (f0.hasArgAbi() or f0.vector_abi)) return error.UnsupportedType;
     var scratch_bytes: [2048]u8 = undefined;
     var temp_alloc = @import("../core/scratch.zig").Scratch.init(&scratch_bytes, backing);
     const gpa = temp_alloc.allocator();
@@ -1440,7 +1440,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
             has_call = true;
             if (typedCall(types, x)) {
                 var places: [ir.max_args]abi.Place = undefined;
-                out_bytes = @max(out_bytes, callPlaces(cv, types, x, &places));
+                out_bytes = @max(out_bytes, callPlaces(cv, f.vector_abi, types, x, &places));
                 total +|= typed_call_words *| @as(u32, @intCast(x.args.len + 1));
             } else out_args = @max(out_args, @as(u32, @intCast(x.args.len -| CC.args.len)));
         } else if (o.* == .ret2) {
@@ -1712,11 +1712,12 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
         for (pplace, 0..) |p, i| if (p == .stack) {
             const off = above + p.stack;
             if (rc.classOf(f.paramType(i)) == .fp) {
-                const single = f.paramType(i) == .f32;
+                const tp = f.paramType(i);
+                const kind: enc.Mem = if (tp.isVector()) .q else if (tp == .f32) .s else .d;
                 switch (flocs[i]) {
-                    .reg => |r| if (single) try e.mem(true, .s, @intCast(r), base, off) else try e.mem(true, .d, @intCast(r), base, off),
+                    .reg => |r| try e.mem(true, kind, @intCast(r), base, off),
                     .stack => |k| {
-                        if (single) try e.mem(true, .s, fs0, base, off) else try e.mem(true, .d, fs0, base, off);
+                        try e.mem(true, kind, fs0, base, off);
                         try e.fslotAccess(false, fs0, k);
                     },
                     .none => {},
@@ -1906,12 +1907,13 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                     // x16 and x8), the callee address into x17, then the argument registers
                     // (x8 last: an indirect-result address).
                     var places: [ir.max_args]abi.Place = undefined;
-                    _ = callPlaces(cv, types, x, &places);
+                    _ = callPlaces(cv, f.vector_abi, types, x, &places);
                     const ps = x.params();
                     for (ps, places[0..ps.len], 0..) |v, p, i| if (p == .stack) {
                         if (rc.classOf(types[v]) == .fp) {
                             const r = try e.fget(v, fs0);
-                            if (types[v] == .f32) try e.mem(false, .s, r, spr, p.stack) else try e.mem(false, .d, r, spr, p.stack);
+                            const kind: enc.Mem = if (types[v].isVector()) .q else if (types[v] == .f32) .s else .d;
+                            try e.mem(false, kind, r, spr, p.stack);
                         } else {
                             const r: u5 = if (cs.cheap(v)) |k| blk: {
                                 if (k == 0) break :blk zr;
@@ -1941,7 +1943,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                     // Results: the second one through a scratch register (the first one's
                     // destination may be the second result register).
                     const two = x.dst2 != ir.no_vreg and an.needs[x.dst2];
-                    const rp = abi.results(x.ret_ty, if (x.dst2 != ir.no_vreg) x.ret2_ty else null);
+                    const rp: [2]abi.Place = if (x.ret_ty.isVector()) .{ .{ .fp = 0 }, .{ .fp = 0 } } else abi.results(x.ret_ty, if (x.dst2 != ir.no_vreg) x.ret2_ty else null);
                     if (two) switch (rp[1]) {
                         .gp => |r| try e.w(enc.mov(s0, @intCast(r))),
                         .fp => |r| try e.w(enc.movV(fs0, @intCast(r))),

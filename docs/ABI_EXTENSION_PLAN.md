@@ -51,6 +51,20 @@ Implement in independent steps:
    register pressure, >8 vector args, mixed scalar GP/FP/vectors, and indirect
    calls, checking all lanes and high bits. Verify byte-level target code on
    non-ARM64 hosts and genuine Apple ARM64 runtime in hosted CI.
+   Initial opt-in implementation in the separate vector branch uses the existing
+   `Func.vector_abi` flag (text `vector_abi` on a top-level line) and does not
+   change any existing `ir.Type` tags or the legacy scalar ABI functions.
+   It supports Apple ARM64's single-result direct/indirect calls and signatures
+   for the four existing 128-bit vector types. The independent Zig C-convention
+   oracle covers all four existing types, full 128-bit result payloads,
+   register pressure and a ninth vector after a spilled f32 with exact
+   16-byte stack alignment and a separate GP argument. `test-objects` also
+   links and runs a native Apple ARM64 Mach-O object against a C
+   `vector_size(16)` oracle in both directions, including a real external
+   relocation, ninth vector and values live across the call. Pair/aggregate and
+   sret-vector combinations remain refused; other targets and engines also
+   refuse the opt-in. These are standalone ZJIT capabilities, not yet ZRust
+   integration or support for new lane representations.
 3. Add 64-bit and remaining integer lane vector representations with exact
    lane widths and signedness, memory access, spills and object ABI. Preserve
    existing enum tag numbering/text names, do not require old callers to
