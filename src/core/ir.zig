@@ -1185,8 +1185,8 @@ pub const Func = struct {
         return out;
     }
 
-    /// The initial opaque transport contract: no interpretation as legacy
-    /// vector lanes, no shape-changing copies and no shaped CFG edge lowering.
+    /// Opaque transport plus exact integer splat and equal-shape bitwise ops.
+    /// No interpretation as legacy lanes, shape-changing copies or CFG edges.
     fn checkVectorShapes(f: *const Func, types: []const Type) TypeError!void {
         if (!f.vector_abi or f.sret_param or f.ret2_ty != null or f.hasBlockEdges() or
             f.vector_shapes.len > f.num_vregs) return error.TypeMismatch;
@@ -1202,6 +1202,18 @@ pub const Func = struct {
             const dshape = if (o.def()) |d| f.vectorShape(d) else null;
             switch (o) {
                 .copy => |x| if (dshape != f.vectorShape(x.src)) return error.TypeMismatch,
+                .splat => |x| if (f.vectorShape(x.src) != null or (dshape != null and x.ty != .v2i64)) return error.TypeMismatch,
+                .typed => |x| {
+                    const sa = f.vectorShape(x.a);
+                    const sb = f.vectorShape(x.b);
+                    if (dshape != null or sa != null or sb != null) {
+                        if (dshape == null or sa != dshape or sb != dshape or x.ty != .v2i64) return error.TypeMismatch;
+                        switch (x.op) {
+                            .@"and", .@"or", .xor => {},
+                            else => return error.TypeMismatch,
+                        }
+                    }
+                },
                 .load => |x| if (f.vectorShape(x.base) != null or (dshape != null and x.ty != .v2i64)) return error.TypeMismatch,
                 .store => |x| if (f.vectorShape(x.base) != null or (f.vectorShape(x.src) != null and x.ty != .v2i64)) return error.TypeMismatch,
                 .ret => |v| if (f.vectorShape(v) != f.ret_shape) return error.TypeMismatch,
@@ -2956,4 +2968,22 @@ test "ir: opaque vector metadata rejects invalid shapes and legacy lane operatio
     try t.expectError(error.Syntax, parse(t.allocator, "func f 1 v2i64\nvector_abi\nvector_shape v0 i8x8\nvector_shape v0 i64x1\ne:\n  ret v0\n"));
     try t.expectError(error.Syntax, parse(t.allocator, "func f 1 v2i64\nvector_return i8x8\nvector_return i64x1\ne:\n  ret v0\n"));
     try t.expectError(error.BadVReg, parse(t.allocator, "func f 1 v2i64\nvector_shape v1 i8x8\ne:\n  ret v0\n"));
+}
+
+test "ir: opaque splat and same-shape bitwise only" {
+    const good = "func splat 1 i64 -> v2i64\nvector_abi\nvector_shape v1 i8x8\nvector_shape v2 i8x8\nvector_return i8x8\ne:\n  v1 = splat.v2i64 v0\n  v2 = xor.v2i64 v1 v1\n  ret v2\n";
+    var f = try parse(t.allocator, good);
+    defer f.deinit();
+    t.allocator.free(try f.verifyTypeCheck(t.allocator));
+    try t.expectError(error.Unsupported, interpret(&f, &.{1}, 20));
+    const bad = [_][]const u8{
+        "func f 2 v2i64 v2i64 -> v2i64\nvector_abi\nvector_shape v0 i8x8\nvector_shape v1 i64x1\nvector_shape v2 i8x8\nvector_return i8x8\ne:\n  v2 = xor.v2i64 v0 v1\n  ret v2\n",
+        "func f 2 v2i64 v2i64 -> v2i64\nvector_abi\nvector_shape v0 i8x8\nvector_shape v2 i8x8\nvector_return i8x8\ne:\n  v2 = or.v2i64 v0 v1\n  ret v2\n",
+        "func f 2 v2i64 v2i64 -> v2i64\nvector_abi\nvector_shape v0 i8x8\nvector_shape v1 i8x8\ne:\n  v2 = and.v2i64 v0 v1\n  ret v2\n",
+    };
+    for (bad) |src| {
+        var g = try parse(t.allocator, src);
+        defer g.deinit();
+        try t.expectError(error.TypeMismatch, g.verifyTypeCheck(t.allocator));
+    }
 }

@@ -94,3 +94,37 @@ instruction-size accounting. No new non-Apple target enablement.
   signatures and same Tokio workload. Keep fallback for unsupported cases.
 - SIMD splat, eq/or/and and reduction are independent subsequent semantic
   stages. Opaque transport is not arithmetic support; preserve fallback.
+
+## Separate operation stage: integer splat and bitwise (Apple ARM64)
+
+The new operation subset uses existing IR `splat.v2i64` and
+`and/or/xor.v2i64` only when explicit opaque shape metadata is present.
+No new public enum/union tags, default field, method signatures, or
+legacy textual op semantics changed. A shaped splat takes an i64 raw
+lane payload and broadcasts its low 8/16/64 bits into the exact
+declared shape. For i64x1 use FMOV D,X; for byte/half vectors use
+the correct DUP D/Q encoding. Full-width bitwise operations require
+both operands and destination to have the identical shape (signedness
+is irrelevant to raw bits). D instructions operate on 8 bytes and Q
+on 16 bytes. Reject mixed shapes, unshaped-carrier mixing, all other
+shaped lane operations, shaped edges, and unsupported providers
+exactly as before. This is not general SIMD arithmetic support.
+
+The independent stock Apple assembler emitted 10 checked words for
+D8/Q8/Q16 duplication, D1 move and D/Q AND/OR/XOR. Runtime fixtures
+check each result individually, in every shape with both default and
+forced-spill allocation, using 8 boundary inputs (all zero, one, sign
+bits, max narrow/full words and mixed bits) and deterministic random
+payloads. Adjacent D bytes are untouched. Local focused test-core
+13/13; test-objects 16/16 including the actual native Apple Mach-O
+object executable. Independent Apple Clang -O2 -Wall -Wextra -Werror
+C plus C++ link of the generated object ran `ok 45 1`; every shape and
+operation intermediate was compared to stock C and adjacent sentinel
+bytes. Old transport tests and unsupported controls remain.
+Hosted exact-head full regression required before a ZRust pin.
+
+ZRust measured splat120, or50, and8, xor1 refusal occurrences in the
+same pinned Tokio workload. These are candidate operations, not
+a predicted coverage improvement: actual consumer selection and
+measurements are a separate task. Equality, reduction, lane bitmask,
+shuffles, casts and ordinary SIMD arithmetic are not enabled here.

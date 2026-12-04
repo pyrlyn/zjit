@@ -306,6 +306,90 @@ const vector_funcs = [_]struct { name: []const u8, src: []const u8 }{
     \\  v13 = call.v2i64 @opaque_stack_stock v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12
     \\  ret v13
     },
+    .{ .name = "opaque_ops_i8x8", .src =
+    \\func opaque_ops_i8x8 4 i64 i64 v2i64 v2i64 -> v2i64
+    \\vector_abi
+    \\vector_shape v2 i8x8
+    \\vector_shape v3 i8x8
+    \\vector_shape v4 i8x8
+    \\vector_shape v5 i8x8
+    \\vector_shape v6 i8x8
+    \\vector_shape v7 i8x8
+    \\vector_return i8x8
+    \\e:
+    \\  v4 = splat.v2i64 v1
+    \\  store.v2i64 v0 0 v4
+    \\  v5 = and.v2i64 v2 v3
+    \\  store.v2i64 v0 16 v5
+    \\  v6 = or.v2i64 v2 v3
+    \\  store.v2i64 v0 32 v6
+    \\  v7 = xor.v2i64 v4 v6
+    \\  store.v2i64 v0 48 v7
+    \\  ret v7
+    },
+    .{ .name = "opaque_ops_i64x1", .src =
+    \\func opaque_ops_i64x1 4 i64 i64 v2i64 v2i64 -> v2i64
+    \\vector_abi
+    \\vector_shape v2 i64x1
+    \\vector_shape v3 i64x1
+    \\vector_shape v4 i64x1
+    \\vector_shape v5 i64x1
+    \\vector_shape v6 i64x1
+    \\vector_shape v7 i64x1
+    \\vector_return i64x1
+    \\e:
+    \\  v4 = splat.v2i64 v1
+    \\  store.v2i64 v0 0 v4
+    \\  v5 = and.v2i64 v2 v3
+    \\  store.v2i64 v0 16 v5
+    \\  v6 = or.v2i64 v2 v3
+    \\  store.v2i64 v0 32 v6
+    \\  v7 = xor.v2i64 v4 v6
+    \\  store.v2i64 v0 48 v7
+    \\  ret v7
+    },
+    .{ .name = "opaque_ops_i8x16", .src =
+    \\func opaque_ops_i8x16 4 i64 i64 v2i64 v2i64 -> v2i64
+    \\vector_abi
+    \\vector_shape v2 i8x16
+    \\vector_shape v3 i8x16
+    \\vector_shape v4 i8x16
+    \\vector_shape v5 i8x16
+    \\vector_shape v6 i8x16
+    \\vector_shape v7 i8x16
+    \\vector_return i8x16
+    \\e:
+    \\  v4 = splat.v2i64 v1
+    \\  store.v2i64 v0 0 v4
+    \\  v5 = and.v2i64 v2 v3
+    \\  store.v2i64 v0 16 v5
+    \\  v6 = or.v2i64 v2 v3
+    \\  store.v2i64 v0 32 v6
+    \\  v7 = xor.v2i64 v4 v6
+    \\  store.v2i64 v0 48 v7
+    \\  ret v7
+    },
+    .{ .name = "opaque_ops_i16x8", .src =
+    \\func opaque_ops_i16x8 4 i64 i64 v2i64 v2i64 -> v2i64
+    \\vector_abi
+    \\vector_shape v2 i16x8
+    \\vector_shape v3 i16x8
+    \\vector_shape v4 i16x8
+    \\vector_shape v5 i16x8
+    \\vector_shape v6 i16x8
+    \\vector_shape v7 i16x8
+    \\vector_return i16x8
+    \\e:
+    \\  v4 = splat.v2i64 v1
+    \\  store.v2i64 v0 0 v4
+    \\  v5 = and.v2i64 v2 v3
+    \\  store.v2i64 v0 16 v5
+    \\  v6 = or.v2i64 v2 v3
+    \\  store.v2i64 v0 32 v6
+    \\  v7 = xor.v2i64 v4 v6
+    \\  store.v2i64 v0 48 v7
+    \\  ret v7
+    },
 };
 
 pub fn main(init: std.process.Init) !void {

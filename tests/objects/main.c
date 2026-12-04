@@ -86,6 +86,34 @@ OPAQUE_CASE(Q8, i8x16)
 OPAQUE_CASE(Q16, i16x8)
 #undef OPAQUE_CASE
 
+/* Stock C operations, independently compare each intermediate and D sentinels. */
+#define OPAQUE_OPS(V, L, NAME) \
+    extern V opaque_ops_##NAME(uint8_t *, uint64_t, V, V); \
+    static int opaque_ops_test_##NAME(void) { \
+        V a, b; uint8_t ar[sizeof(V)], br[sizeof(V)], storage[64]; \
+        const uint64_t raw[] = {0, 1, 0x80, 0xFF, 0x8000, 0xFFFF, UINT64_C(0xFEDCBA9876543210), UINT64_MAX}; \
+        for (unsigned k = 0; k < sizeof(raw)/sizeof(raw[0]); ++k) { \
+            for (size_t j = 0; j < sizeof(V); ++j) { ar[j] = (uint8_t)(0xF1u-j*11u-k); br[j] = (uint8_t)(7u+j*19u+k); } \
+            memcpy(&a, ar, sizeof(V)); memcpy(&b, br, sizeof(V)); \
+            V v; for (size_t j = 0; j < sizeof(V)/sizeof(L); ++j) v[j] = (L)raw[k]; \
+            const V expected[] = { v, a & b, a | b, v ^ (a | b) }; \
+            memset(storage, 0xA5, sizeof(storage)); \
+            V got = opaque_ops_##NAME(storage, raw[k], a, b); \
+            if (memcmp(&got, &expected[3], sizeof(V))) return 33; \
+            for (size_t j = 0; j < 4; ++j) { \
+                if (memcmp(storage + j*16, &expected[j], sizeof(V))) return 34; \
+                for (size_t i = sizeof(V); i < 16; ++i) if (storage[j*16+i] != 0xA5) return 35; \
+            } \
+        } \
+        return 0; \
+    }
+OPAQUE_OPS(D8, uint8_t, i8x8)
+OPAQUE_OPS(D1, uint64_t, i64x1)
+OPAQUE_OPS(Q8, uint8_t, i8x16)
+OPAQUE_OPS(Q16, uint16_t, i16x8)
+#undef OPAQUE_OPS
+
+
 #define STACK_ARGS float a,float b,float c,float d,float e,float f,float g,float h,float x,D1 y,Q8 z,float zz,uint8_t *out
 extern D1 opaque_stack(STACK_ARGS);
 extern D1 opaque_stack_call(STACK_ARGS);
@@ -127,6 +155,10 @@ static int vector_tests(void) {
     if ((op = opaque_test_i64x1()) != 0) return op;
     if ((op = opaque_test_i8x16()) != 0) return op;
     if ((op = opaque_test_i16x8()) != 0) return op;
+    if ((op = opaque_ops_test_i8x8()) != 0) return op;
+    if ((op = opaque_ops_test_i64x1()) != 0) return op;
+    if ((op = opaque_ops_test_i8x16()) != 0) return op;
+    if ((op = opaque_ops_test_i16x8()) != 0) return op;
     return opaque_stack_test();
 }
 #endif
