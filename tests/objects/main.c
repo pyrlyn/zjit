@@ -167,6 +167,35 @@ OPAQUE_REDUCE(Q8,uint8_t,i8x16)
 OPAQUE_REDUCE(Q16,uint16_t,i16x8)
 #undef OPAQUE_REDUCE
 
+/* Scalar return boundaries are unchanged; only local D/Q operations use SIMD ABI. */
+struct opaque_big { uint64_t lo,hi,tail,all; };
+extern struct pair opaque_local_pair(const uint8_t *, long);
+extern struct opaque_big opaque_local_big(const uint8_t *, uint64_t);
+extern struct pair opaque_local_pair_ind(const uint8_t *, long, D8 (*)(D8));
+extern struct opaque_big opaque_local_big_ind(const uint8_t *, uint64_t, Q8 (*)(Q8));
+D8 opaque_flip_d(D8 a) { for (size_t i=0;i<8;++i) a[i]^=0x80; return a; }
+Q8 opaque_flip_q(Q8 a) { for (size_t i=0;i<16;++i) a[i]^=0x80; return a; }
+static int opaque_local_results_test(void) {
+    const uint64_t tail=UINT64_C(0xFEDCBA9876543210);
+    const long signed_tail=-1234567890123456789L;
+    uint8_t raw[16];
+    for(size_t pos=0;pos<=16;++pos) {
+        for(size_t i=0;i<16;++i) raw[i]=(uint8_t)(i*7u)^(pos==i?0x80u:0);
+        Q8 q;memcpy(&q,raw,sizeof(q));
+        Q8 flipped=opaque_flip_q(q);uint64_t expected[2];memcpy(expected,&flipped,sizeof(flipped));
+        struct opaque_big got=opaque_local_big(raw,tail);
+        if(got.lo!=expected[0]||got.hi!=expected[1]||got.tail!=tail||got.all!=(pos==16)) return 41;
+        struct pair p=opaque_local_pair(raw,signed_tail);
+        if(p.q!=(pos>=8)||p.r!=signed_tail) return 42;
+        got=opaque_local_big_ind(raw,tail,opaque_flip_q);
+        if(got.lo!=expected[0]||got.hi!=expected[1]||got.tail!=tail||got.all!=(pos==16)) return 43;
+        p=opaque_local_pair_ind(raw,signed_tail,opaque_flip_d);
+        if(p.q!=(pos>=8)||p.r!=signed_tail) return 44;
+    }
+    return 0;
+}
+
+
 
 
 
@@ -223,6 +252,7 @@ static int vector_tests(void) {
     if ((op = opaque_reduce_test_i64x1()) != 0) return op;
     if ((op = opaque_reduce_test_i8x16()) != 0) return op;
     if ((op = opaque_reduce_test_i16x8()) != 0) return op;
+    if ((op = opaque_local_results_test()) != 0) return op;
     return opaque_stack_test();
 }
 #endif

@@ -494,6 +494,56 @@ const vector_funcs = [_]struct { name: []const u8, src: []const u8 }{
     \\  store.v2i64 v0 0 v1
     \\  ret v2
     },
+    .{ .name = "opaque_local_pair", .src =
+    \\func opaque_local_pair 2 i64 i64 -> i64 i64
+    \\vector_abi
+    \\vector_shape v2 i8x8
+    \\vector_shape v3 i8x8
+    \\e:
+    \\  v2 = load.v2i64 v0 0
+    \\  v3 = call.v2i64 @opaque_flip_d v2
+    \\  v4 = reduce_all_sign.v2i64 v3
+    \\  ret2 v4 v1
+    },
+    .{ .name = "opaque_local_big", .src =
+    \\func opaque_local_big 3 i64 i64 i64 sret
+    \\vector_abi
+    \\vector_shape v3 i8x16
+    \\vector_shape v4 i8x16
+    \\e:
+    \\  v3 = load.v2i64 v1 0
+    \\  v4 = call.v2i64 @opaque_flip_q v3
+    \\  store.v2i64 v0 0 v4
+    \\  store v0 16 v2
+    \\  v5 = reduce_all_sign.v2i64 v4
+    \\  store v0 24 v5
+    \\  ret v0
+    },
+    .{ .name = "opaque_local_pair_ind", .src =
+    \\func opaque_local_pair_ind 3 i64 i64 i64 -> i64 i64
+    \\vector_abi
+    \\vector_shape v3 i8x8
+    \\vector_shape v4 i8x8
+    \\e:
+    \\  v3 = load.v2i64 v0 0
+    \\  v4 = call.v2i64 *v2 v3
+    \\  v5 = reduce_all_sign.v2i64 v4
+    \\  ret2 v5 v1
+    },
+    .{ .name = "opaque_local_big_ind", .src =
+    \\func opaque_local_big_ind 4 i64 i64 i64 i64 sret
+    \\vector_abi
+    \\vector_shape v4 i8x16
+    \\vector_shape v5 i8x16
+    \\e:
+    \\  v4 = load.v2i64 v1 0
+    \\  v5 = call.v2i64 *v3 v4
+    \\  store.v2i64 v0 0 v5
+    \\  store v0 16 v2
+    \\  v6 = reduce_all_sign.v2i64 v5
+    \\  store v0 24 v6
+    \\  ret v0
+    },
 };
 
 pub fn main(init: std.process.Init) !void {
