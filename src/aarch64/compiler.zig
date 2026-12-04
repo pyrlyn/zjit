@@ -340,6 +340,26 @@ pub const enc = struct {
     pub fn dupGp(d64: bool, d: u5, n: u5) u32 {
         return @as(u32, if (d64) 0x4E080C00 else 0x4E040C00) | u(n) << 5 | d;
     }
+    /// Integer splat into the explicitly shaped D/Q payload, not the v2i64 carrier lanes.
+    pub fn dupOpaque(shape: ir.VectorShape, d: u5, n: u5) u32 {
+        const base: u32 = switch (shape) {
+            .i8x8 => 0x0E010C00, // dup vD.8b, wN
+            .i8x16 => 0x4E010C00, // dup vD.16b, wN
+            .i16x8 => 0x4E020C00, // dup vD.8h, wN
+            .i64x1 => return fmovFromGp(.f64, d, n), // one D lane
+        };
+        return base | u(n) << 5 | d;
+    }
+    /// Bitwise op across the entire payload (D=8 bytes / Q=16 bytes).
+    pub fn opaqueBitwise(op: ir.TArith, shape: ?ir.VectorShape, d: u5, n: u5, m: u5) u32 {
+        const q: u32 = switch (op) {
+            .@"and" => and_16b,
+            .@"or" => orr_16b,
+            .xor => eor_16b,
+            else => unreachable,
+        };
+        return rrr(if (shape != null and shape.?.bytes() == 8) q & ~@as(u32, 0x40000000) else q, d, n, m);
+    }
     /// dup v<d>.4s, v<n>.s[0] / dup v<d>.2d, v<n>.d[0].
     pub fn dupElem0(d64: bool, d: u5, n: u5) u32 {
         return @as(u32, if (d64) 0x4E080400 else 0x4E040400) | u(n) << 5 | d;
@@ -2114,11 +2134,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                             },
                             .@"and", .@"or", .xor => unreachable, // integer vectors only
                         } else switch (x.op) {
-                            .@"and", .@"or", .xor => try e.w(enc.rrr(switch (x.op) {
-                                .@"and" => enc.and_16b,
-                                .@"or" => enc.orr_16b,
-                                else => enc.eor_16b,
-                            }, d, va, vb)),
+                            .@"and", .@"or", .xor => try e.w(enc.opaqueBitwise(x.op, f.vectorShape(x.dst), d, va, vb)),
                             .add, .sub, .mul, .div => if (x.ty == .v2i64 and x.op == .mul) {
                                 // No 64-bit lane multiply in NEON: per lane through GP registers.
                                 try e.w(enc.umovD(s0, va, 0));
@@ -2232,7 +2248,12 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                         const d = e.fdst(x.dst, fs0);
                         const d64 = x.ty == .v2i64 or x.ty == .v2f64;
                         if (x.ty.lane() == .i64) {
-                            try e.w(enc.dupGp(d64, d, if (cs.zero(x.src)) zr else try e.get(x.src, s0, true)));
+                            const r = if (cs.zero(x.src)) zr else try e.get(x.src, s0, true);
+                            if (f.vectorShape(x.dst)) |shape| {
+                                try e.w(enc.dupOpaque(shape, d, r));
+                            } else {
+                                try e.w(enc.dupGp(d64, d, r));
+                            }
                         } else {
                             try e.w(enc.dupElem0(d64, d, try e.fget(x.src, fs1)));
                         }
@@ -2701,4 +2722,16 @@ test "a64 compiler: bra/cbra without block parameters compile like br/cbr" {
     defer edges.deinit();
     _ = try compile(gpa, &f, &edges, .{});
     try std.testing.expectEqualSlices(u8, plain.code(), edges.code());
+}
+
+test "compiler: opaque D/Q splat and bitwise encodings match stock assembler" {
+    const e = enc;
+    const got = [_]u32{
+        e.dupOpaque(.i8x8, 30, 16),                e.dupOpaque(.i8x16, 30, 16),               e.dupOpaque(.i16x8, 30, 16),            e.dupOpaque(.i64x1, 30, 16),
+        e.opaqueBitwise(.@"and", .i8x8, 30, 1, 2), e.opaqueBitwise(.@"or", .i64x1, 30, 1, 2), e.opaqueBitwise(.xor, .i8x8, 30, 1, 2), e.opaqueBitwise(.@"and", .i8x16, 30, 1, 2),
+        e.opaqueBitwise(.@"or", .i16x8, 30, 1, 2), e.opaqueBitwise(.xor, null, 30, 1, 2),
+    };
+    // Independent clang -target arm64-apple-macos assembler naturally emits the D/Q forms.
+    const want = [_]u32{ 0x0e010e1e, 0x4e010e1e, 0x4e020e1e, 0x9e67021e, 0x0e221c3e, 0x0ea21c3e, 0x2e221c3e, 0x4e221c3e, 0x4ea21c3e, 0x6e221c3e };
+    try t.expectEqualSlices(u32, &want, &got);
 }

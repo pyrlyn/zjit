@@ -808,3 +808,44 @@ test "abi: opaque Apple D/Q transport all shapes with exact memory and calls" {
         }
     }
 }
+
+test "abi: opaque D/Q splat and exact bitwise runtime" {
+    if (!can_run or builtin.cpu.arch != .aarch64 or !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    inline for (.{
+        .{ @Vector(8, u8), "i8x8" },
+        .{ @Vector(1, u64), "i64x1" },
+        .{ @Vector(16, u8), "i8x16" },
+        .{ @Vector(8, u16), "i16x8" },
+    }) |item| {
+        const V = item[0];
+        const sh = item[1];
+        const Lane = @typeInfo(V).vector.child;
+        var f = try ir.parse(t.allocator, "func f 4 i64 i64 v2i64 v2i64 -> v2i64\nvector_abi\nvector_shape v2 " ++ sh ++ "\nvector_shape v3 " ++ sh ++ "\nvector_shape v4 " ++ sh ++ "\nvector_shape v5 " ++ sh ++ "\nvector_shape v6 " ++ sh ++ "\nvector_shape v7 " ++ sh ++ "\nvector_return " ++ sh ++ "\ne:\n  v4 = splat.v2i64 v1\n  store.v2i64 v0 0 v4\n  v5 = and.v2i64 v2 v3\n  store.v2i64 v0 16 v5\n  v6 = or.v2i64 v2 v3\n  store.v2i64 v0 32 v6\n  v7 = xor.v2i64 v4 v6\n  store.v2i64 v0 48 v7\n  ret v7\n");
+        defer f.deinit();
+        for ([_]Spill{ .regs, .spill }) |sp| {
+            var cb = CodeBuffer.init(t.allocator);
+            defer cb.deinit();
+            const fun = try compileFor(&f, &cb, sp);
+            defer fun.release();
+            const p = fun.ptr(*const fn (usize, u64, V, V) callconv(.c) V);
+            var rng = std.Random.DefaultPrng.init(2026);
+            for ([_]u64{ 0, 1, 0x80, 0xFF, 0x8000, 0xFFFF, 0xFEDCBA9876543210, 0xFFFFFFFFFFFFFFFF }) |raw| {
+                var ar: [@sizeOf(V)]u8 = undefined;
+                var br: [@sizeOf(V)]u8 = undefined;
+                rng.random().bytes(&ar);
+                rng.random().bytes(&br);
+                const a: V = @bitCast(ar);
+                const b: V = @bitCast(br);
+                const splat: V = @splat(@as(Lane, @truncate(raw)));
+                const values = [_]V{ splat, a & b, a | b, splat ^ (a | b) };
+                var bytes: [64]u8 align(16) = @splat(0xA5);
+                try t.expectEqual(values[3], p(@intFromPtr(&bytes), raw, a, b));
+                for (values, 0..) |v, i| {
+                    const want: [@sizeOf(V)]u8 = @bitCast(v);
+                    try t.expectEqualSlices(u8, &want, bytes[i * 16 ..][0..@sizeOf(V)]);
+                    for (bytes[i * 16 ..][@sizeOf(V)..16]) |sentinel| try t.expectEqual(@as(u8, 0xA5), sentinel);
+                }
+            }
+        }
+    }
+}
