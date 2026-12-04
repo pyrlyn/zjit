@@ -1,13 +1,13 @@
-# Next additive SIMD ABI stage (design, not implemented)
+# Additive opaque SIMD transport (Apple ARM64)
 
 ZRust's real Apple ARM64 diagnostic inventory after integrating the existing
 four Q-vector types still includes u8x8, u64x1, u8x16, u16x8 and
 signed byte/mask counterparts. The existing v4i32/v2i64/v4f32/v2f64
-calling convention cannot express these shapes. This draft does not enable
-them, change any existing API, or claim that SIMD arithmetic now works.
-The first checkpoint adds a shape enum and checked layout helper. The
-second implements optional Func metadata and checked text roundtrip; all
-codegen and interpreter paths still refuse the new metadata before emission.
+calling convention cannot express these shapes. The transport-only implementation adds the four byte/half/one-lane forms
+through optional metadata, leaving existing public enum/union cases and
+calling conventions unchanged. It does not claim SIMD arithmetic support.
+The Apple ARM64 lowerer alone accepts this opt-in; other lowerers and
+engines refuse it. The standalone ZRust integration is not yet implemented.
 
 ## Compatibility fence
 
@@ -37,9 +37,11 @@ and bounds checks; an old program reprints and recompiles identically. Implement
 VReg-indexed with absent trailing entries null; the parser rejects duplicate
 or out-of-range bindings. The initial validator rejects shaped CFG edges,
 legacy lane operations and shape-changing copies. The lowerBlockParams,
-profiling clone, tiered engine, interpreter, optional LLVM and all native
-lowerers explicitly refuse the new metadata before emission.
-Focused ABI/IR tests 28/28 and all-emitter refusal test-core 5/5 passed.
+profiling clone, tiered engine, interpreter, optional LLVM and non-Apple
+native lowerers explicitly refuse the new metadata before emission.
+The Apple lowerer validates metadata before any code is emitted. Focused
+ABI/IR tests passed 28/28; the initial metadata-only refusal gate passed
+5/5 before Apple transport activation.
 
 ## ABI proof
 
@@ -67,11 +69,12 @@ parameters, typed-call stack sizing, explicit memory ops, all call results
 and returns, live-across-call preservation, stack frame alignment, and
 instruction-size accounting. No new non-Apple target enablement.
 
-## Acceptance before dependency update
+## Local transport acceptance before dependency update
 
-- Pure placement and metadata validation on all CI targets; old API parse,
+- Pure placement and metadata validation on all CI targets (hosted exact-head
+  full verification pending); old API parse,
   dump, object, C ABI, JIT and optional LLVM regression.
-- Apple ARM64 runtime test with stock C compiled independently: each of the
+- Apple ARM64 runtime test with independent C calling convention: each of the
   four shapes, direct/indirect both directions, full bits including high
   lane bytes, distinct GP/FP register pressure and adjacent spilled
   f32/D/Q/f32 arguments. Check real Mach-O relocation and linked execution,
@@ -79,7 +82,15 @@ instruction-size accounting. No new non-Apple target enablement.
 - Stress forced internal spills and values live across calls. Confirm D
   external memory writes preserve adjacent sentinel bytes, Q preserves
   all 16 bytes, and negative unsupported types/operations refuse.
-- Only afterward update exact ZRust dependency; validate stock Rust NEON
+- Local Apple runtime 10/10 (including all four D/Q shapes in default and
+  forced-spill allocation, sentinel exact-size memory roundtrip and direct/
+  indirect calls with a live value across them); object test 16/16 including
+  the native linked executable. Separate Apple Clang -O2 -Wall -Wextra
+  -Werror C compile and C++ link against the generated Mach-O succeeded,
+  executable printed `ok 45 1`. All four shapes C↔native; spilled
+  f32/D/Q/f32 with separate GP out pointer and sentinel byte parity both
+  incoming and outgoing.
+- Only after hosted full verification update exact ZRust dependency; validate stock Rust NEON
   signatures and same Tokio workload. Keep fallback for unsupported cases.
 - SIMD splat, eq/or/and and reduction are independent subsequent semantic
   stages. Opaque transport is not arithmetic support; preserve fallback.

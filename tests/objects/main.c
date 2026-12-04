@@ -2,6 +2,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 
 extern long answer(long n);
 extern float scale(float x, long k);
@@ -54,6 +55,65 @@ Q vector_stock(Q a, Q b, Q c, Q d, Q e, Q f, Q g, Q h, float x, Q i, uint64_t k)
     return a + b + c + d + e + f + g + h + i + (Q){v, v};
 }
 static int same_q(Q a, Q b) { return a[0] == b[0] && a[1] == b[1]; }
+typedef uint8_t D8 __attribute__((vector_size(8)));
+typedef uint64_t D1 __attribute__((vector_size(8)));
+typedef uint8_t Q8 __attribute__((vector_size(16)));
+typedef uint16_t Q16 __attribute__((vector_size(16)));
+
+/* Stock Clang ABI oracle; real external relocations plus indirect C calls. */
+#define OPAQUE_CASE(V, NAME) \
+    extern V opaque_turn_##NAME(uint8_t *, V); \
+    extern V opaque_call_##NAME(V (*)(V, V), V, V); \
+    V opaque_stock_##NAME(V a, V b) { return a ^ b; } \
+    static int opaque_test_##NAME(void) { \
+        V a, b; \
+        uint8_t raw[sizeof(V)], storage[40]; \
+        for (size_t j = 0; j < sizeof(V); ++j) raw[j] = (uint8_t)(0xF1u - j * 11u); \
+        memcpy(&a, raw, sizeof(V)); \
+        memset(&b, 0x39, sizeof(V)); \
+        memset(storage, 0xA5, sizeof(storage)); \
+        V got = opaque_turn_##NAME(storage, a); \
+        if (memcmp(&got, &a, sizeof(V)) || memcmp(storage + 8, &a, sizeof(V))) return 28; \
+        for (size_t j = 0; j < sizeof(storage); ++j) \
+            if ((j < 8 || j >= 8 + sizeof(V)) && storage[j] != 0xA5) return 29; \
+        got = opaque_call_##NAME(opaque_stock_##NAME, a, b); \
+        if (memcmp(&got, &b, sizeof(V))) return 30; \
+        return 0; \
+    }
+OPAQUE_CASE(D8, i8x8)
+OPAQUE_CASE(D1, i64x1)
+OPAQUE_CASE(Q8, i8x16)
+OPAQUE_CASE(Q16, i16x8)
+#undef OPAQUE_CASE
+
+#define STACK_ARGS float a,float b,float c,float d,float e,float f,float g,float h,float x,D1 y,Q8 z,float zz,uint8_t *out
+extern D1 opaque_stack(STACK_ARGS);
+extern D1 opaque_stack_call(STACK_ARGS);
+D1 opaque_stack_stock(STACK_ARGS) {
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h;
+    memcpy(out, &x, 4);
+    memcpy(out + 8, &y, 8);
+    memcpy(out + 16, &z, 16);
+    memcpy(out + 32, &zz, 4);
+    return y;
+}
+#undef STACK_ARGS
+
+static int opaque_stack_test(void) {
+    D1 y = { UINT64_C(0xFEDCBA9876543210) };
+    Q8 z;
+    memset(&z, 0x91, sizeof(z));
+    uint8_t expected[40], actual[40];
+    memset(expected, 0xA5, sizeof(expected));
+    D1 want = opaque_stack_stock(0,1,2,3,4,5,6,7,8.25f,y,z,9.5f,expected);
+    memset(actual, 0xA5, sizeof(actual));
+    D1 got = opaque_stack(0,1,2,3,4,5,6,7,8.25f,y,z,9.5f,actual);
+    if (memcmp(&got, &want, sizeof(got)) || memcmp(actual, expected, sizeof(actual))) return 31;
+    memset(actual, 0xA5, sizeof(actual));
+    got = opaque_stack_call(0,1,2,3,4,5,6,7,8.25f,y,z,9.5f,actual);
+    if (memcmp(&got, &want, sizeof(got)) || memcmp(actual, expected, sizeof(actual))) return 32;
+    return 0;
+}
 static int vector_tests(void) {
     Q a = { UINT64_C(0xFEDCBA9876543210), 3 }, b = { 2, UINT64_C(0xABCD0123456789EF) };
     Q c = { 5, 7 }, d = { 11, 13 }, e = { 17, 19 }, f = { 23, 29 }, g = { 31, 37 }, h = { 41, 43 };
@@ -62,7 +122,12 @@ static int vector_tests(void) {
     Q expected = vector_stock(a, b, c, d, e, f, g, h, 9.5f, i, 53);
     if (!same_q(vector_stack(a, b, c, d, e, f, g, h, 9.5f, i, 53), expected)) return 26;
     if (!same_q(vector_call(a, b, c, d, e, f, g, h, 9.5f, i, 53), expected + a)) return 27;
-    return 0;
+    int op;
+    if ((op = opaque_test_i8x8()) != 0) return op;
+    if ((op = opaque_test_i64x1()) != 0) return op;
+    if ((op = opaque_test_i8x16()) != 0) return op;
+    if ((op = opaque_test_i16x8()) != 0) return op;
+    return opaque_stack_test();
 }
 #endif
 
