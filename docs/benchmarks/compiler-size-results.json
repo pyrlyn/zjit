@@ -1,0 +1,1202 @@
+{
+  "date": "2026-12-04",
+  "revisions": {
+    "baseline": "12724394d52fecfc508d1867d2a3e651add8529f",
+    "candidate": "2428dab2f2c12213e0c2b406a4f9ff23580616ad"
+  },
+  "harness_sha256": "806b46dada27f4fdc4d803e3bba48cb58c00dc9ca51db2740de893d06afc029d",
+  "repeats": 5,
+  "ms_per_case": 300,
+  "seed": 24301,
+  "jobs": 2,
+  "machine": {
+    "arch": "x86_64",
+    "kernel": "6.18.64",
+    "cpus": 2,
+    "zig": "0.17.0"
+  },
+  "results": {
+    "baseline": {
+      "aarch64/small": {
+        "median_us": 3.265,
+        "peak_kib": 1.5,
+        "total_kib": 2.0,
+        "allocs": 8,
+        "bytes": 628,
+        "checksum": "6f2718a698a092e3"
+      },
+      "aarch64/medium": {
+        "median_us": 42.023,
+        "peak_kib": 20.3,
+        "total_kib": 24.6,
+        "allocs": 19,
+        "bytes": 12204,
+        "checksum": "eec9ae34d90fbce1"
+      },
+      "aarch64/large": {
+        "median_us": 427.214,
+        "peak_kib": 141.0,
+        "total_kib": 172.0,
+        "allocs": 23,
+        "bytes": 105292,
+        "checksum": "178c0954499421f5"
+      },
+      "aarch64/huge": {
+        "median_us": 2333.288,
+        "peak_kib": 656.5,
+        "total_kib": 894.0,
+        "allocs": 25,
+        "bytes": 528004,
+        "checksum": "f50ed22d002e5218"
+      },
+      "x86_64/small": {
+        "median_us": 8.343,
+        "peak_kib": 3.2,
+        "total_kib": 4.8,
+        "allocs": 30,
+        "bytes": 771,
+        "checksum": "1c4caf5e3bb42620"
+      },
+      "x86_64/medium": {
+        "median_us": 131.398,
+        "peak_kib": 29.7,
+        "total_kib": 45.9,
+        "allocs": 44,
+        "bytes": 17544,
+        "checksum": "146ba5d10fb9183e"
+      },
+      "x86_64/large": {
+        "median_us": 1459.592,
+        "peak_kib": 216.5,
+        "total_kib": 307.0,
+        "allocs": 51,
+        "bytes": 159512,
+        "checksum": "b424b161a20ddf06"
+      },
+      "x86_64/huge": {
+        "median_us": 6855.98,
+        "peak_kib": 1013.2,
+        "total_kib": 1508.7,
+        "allocs": 59,
+        "bytes": 815270,
+        "checksum": "11d5340668e1a22c"
+      },
+      "riscv64/small": {
+        "median_us": 1.743,
+        "peak_kib": 1.2,
+        "total_kib": 1.2,
+        "allocs": 3,
+        "bytes": 620,
+        "checksum": "7edaef0dbf6c7d65"
+      },
+      "riscv64/medium": {
+        "median_us": 18.338,
+        "peak_kib": 12.3,
+        "total_kib": 14.9,
+        "allocs": 11,
+        "bytes": 9596,
+        "checksum": "dfa52d02cd3d971a"
+      },
+      "riscv64/large": {
+        "median_us": 197.999,
+        "peak_kib": 95.3,
+        "total_kib": 130.5,
+        "allocs": 12,
+        "bytes": 82108,
+        "checksum": "e5bc5489f7cbf111"
+      },
+      "riscv64/huge": {
+        "median_us": 1636.578,
+        "peak_kib": 700.7,
+        "total_kib": 944.7,
+        "allocs": 14,
+        "bytes": 647324,
+        "checksum": "5de56748c643ba56"
+      }
+    },
+    "candidate": {
+      "aarch64/small": {
+        "median_us": 3.355,
+        "peak_kib": 1.6,
+        "total_kib": 2.4,
+        "allocs": 10,
+        "bytes": 580,
+        "checksum": "21c04e77098b6ba3"
+      },
+      "aarch64/medium": {
+        "median_us": 44.577,
+        "peak_kib": 19.3,
+        "total_kib": 24.4,
+        "allocs": 19,
+        "bytes": 11424,
+        "checksum": "b83a3d37606e0862"
+      },
+      "aarch64/large": {
+        "median_us": 465.902,
+        "peak_kib": 138.9,
+        "total_kib": 172.1,
+        "allocs": 23,
+        "bytes": 101552,
+        "checksum": "24b8bc362ffb094b"
+      },
+      "aarch64/huge": {
+        "median_us": 2436.064,
+        "peak_kib": 643.6,
+        "total_kib": 886.6,
+        "allocs": 25,
+        "bytes": 511648,
+        "checksum": "77ab2ccba27a82b9"
+      },
+      "x86_64/small": {
+        "median_us": 8.563,
+        "peak_kib": 3.3,
+        "total_kib": 5.1,
+        "allocs": 31,
+        "bytes": 728,
+        "checksum": "4a831a0ff7fe9919"
+      },
+      "x86_64/medium": {
+        "median_us": 129.215,
+        "peak_kib": 29.1,
+        "total_kib": 46.6,
+        "allocs": 43,
+        "bytes": 15512,
+        "checksum": "cbd76d32259b9de5"
+      },
+      "x86_64/large": {
+        "median_us": 1541.945,
+        "peak_kib": 202.2,
+        "total_kib": 300.5,
+        "allocs": 50,
+        "bytes": 136261,
+        "checksum": "98bc38bd3781e00d"
+      },
+      "x86_64/huge": {
+        "median_us": 6797.08,
+        "peak_kib": 916.6,
+        "total_kib": 1436.3,
+        "allocs": 58,
+        "bytes": 689401,
+        "checksum": "fadc4b2420d68be7"
+      },
+      "riscv64/small": {
+        "median_us": 1.823,
+        "peak_kib": 1.2,
+        "total_kib": 1.2,
+        "allocs": 3,
+        "bytes": 464,
+        "checksum": "8c68e3deadbc4de9"
+      },
+      "riscv64/medium": {
+        "median_us": 20.371,
+        "peak_kib": 11.5,
+        "total_kib": 14.2,
+        "allocs": 11,
+        "bytes": 8208,
+        "checksum": "a472f65cae029684"
+      },
+      "riscv64/large": {
+        "median_us": 224.719,
+        "peak_kib": 89.2,
+        "total_kib": 125.0,
+        "allocs": 12,
+        "bytes": 74976,
+        "checksum": "2fb6d44d3599c92f"
+      },
+      "riscv64/huge": {
+        "median_us": 1651.0,
+        "peak_kib": 434.9,
+        "total_kib": 680.6,
+        "allocs": 14,
+        "bytes": 380136,
+        "checksum": "2c915e615a3c78e"
+      }
+    }
+  },
+  "run_samples": {
+    "baseline": [
+      {
+        "aarch64/small": {
+          "median_us": 3.265,
+          "peak_kib": 1.5,
+          "total_kib": 2.0,
+          "allocs": 8,
+          "bytes": 628,
+          "checksum": "6f2718a698a092e3"
+        },
+        "aarch64/medium": {
+          "median_us": 42.023,
+          "peak_kib": 20.3,
+          "total_kib": 24.6,
+          "allocs": 19,
+          "bytes": 12204,
+          "checksum": "eec9ae34d90fbce1"
+        },
+        "aarch64/large": {
+          "median_us": 434.134,
+          "peak_kib": 141.0,
+          "total_kib": 172.0,
+          "allocs": 23,
+          "bytes": 105292,
+          "checksum": "178c0954499421f5"
+        },
+        "aarch64/huge": {
+          "median_us": 2438.708,
+          "peak_kib": 656.5,
+          "total_kib": 894.0,
+          "allocs": 25,
+          "bytes": 528004,
+          "checksum": "f50ed22d002e5218"
+        },
+        "x86_64/small": {
+          "median_us": 8.333,
+          "peak_kib": 3.2,
+          "total_kib": 4.8,
+          "allocs": 30,
+          "bytes": 771,
+          "checksum": "1c4caf5e3bb42620"
+        },
+        "x86_64/medium": {
+          "median_us": 131.398,
+          "peak_kib": 29.7,
+          "total_kib": 45.9,
+          "allocs": 44,
+          "bytes": 17544,
+          "checksum": "146ba5d10fb9183e"
+        },
+        "x86_64/large": {
+          "median_us": 1453.212,
+          "peak_kib": 216.5,
+          "total_kib": 307.0,
+          "allocs": 51,
+          "bytes": 159512,
+          "checksum": "b424b161a20ddf06"
+        },
+        "x86_64/huge": {
+          "median_us": 6855.98,
+          "peak_kib": 1013.2,
+          "total_kib": 1508.7,
+          "allocs": 59,
+          "bytes": 815270,
+          "checksum": "11d5340668e1a22c"
+        },
+        "riscv64/small": {
+          "median_us": 1.743,
+          "peak_kib": 1.2,
+          "total_kib": 1.2,
+          "allocs": 3,
+          "bytes": 620,
+          "checksum": "7edaef0dbf6c7d65"
+        },
+        "riscv64/medium": {
+          "median_us": 18.318,
+          "peak_kib": 12.3,
+          "total_kib": 14.9,
+          "allocs": 11,
+          "bytes": 9596,
+          "checksum": "dfa52d02cd3d971a"
+        },
+        "riscv64/large": {
+          "median_us": 201.815,
+          "peak_kib": 95.3,
+          "total_kib": 130.5,
+          "allocs": 12,
+          "bytes": 82108,
+          "checksum": "e5bc5489f7cbf111"
+        },
+        "riscv64/huge": {
+          "median_us": 1678.161,
+          "peak_kib": 700.7,
+          "total_kib": 944.7,
+          "allocs": 14,
+          "bytes": 647324,
+          "checksum": "5de56748c643ba56"
+        }
+      },
+      {
+        "aarch64/small": {
+          "median_us": 3.255,
+          "peak_kib": 1.5,
+          "total_kib": 2.0,
+          "allocs": 8,
+          "bytes": 628,
+          "checksum": "6f2718a698a092e3"
+        },
+        "aarch64/medium": {
+          "median_us": 41.692,
+          "peak_kib": 20.3,
+          "total_kib": 24.6,
+          "allocs": 19,
+          "bytes": 12204,
+          "checksum": "eec9ae34d90fbce1"
+        },
+        "aarch64/large": {
+          "median_us": 415.397,
+          "peak_kib": 141.0,
+          "total_kib": 172.0,
+          "allocs": 23,
+          "bytes": 105292,
+          "checksum": "178c0954499421f5"
+        },
+        "aarch64/huge": {
+          "median_us": 2292.047,
+          "peak_kib": 656.5,
+          "total_kib": 894.0,
+          "allocs": 25,
+          "bytes": 528004,
+          "checksum": "f50ed22d002e5218"
+        },
+        "x86_64/small": {
+          "median_us": 8.343,
+          "peak_kib": 3.2,
+          "total_kib": 4.8,
+          "allocs": 30,
+          "bytes": 771,
+          "checksum": "1c4caf5e3bb42620"
+        },
+        "x86_64/medium": {
+          "median_us": 129.345,
+          "peak_kib": 29.7,
+          "total_kib": 45.9,
+          "allocs": 44,
+          "bytes": 17544,
+          "checksum": "146ba5d10fb9183e"
+        },
+        "x86_64/large": {
+          "median_us": 1442.706,
+          "peak_kib": 216.5,
+          "total_kib": 307.0,
+          "allocs": 51,
+          "bytes": 159512,
+          "checksum": "b424b161a20ddf06"
+        },
+        "x86_64/huge": {
+          "median_us": 6679.503,
+          "peak_kib": 1013.2,
+          "total_kib": 1508.7,
+          "allocs": 59,
+          "bytes": 815270,
+          "checksum": "11d5340668e1a22c"
+        },
+        "riscv64/small": {
+          "median_us": 1.742,
+          "peak_kib": 1.2,
+          "total_kib": 1.2,
+          "allocs": 3,
+          "bytes": 620,
+          "checksum": "7edaef0dbf6c7d65"
+        },
+        "riscv64/medium": {
+          "median_us": 18.187,
+          "peak_kib": 12.3,
+          "total_kib": 14.9,
+          "allocs": 11,
+          "bytes": 9596,
+          "checksum": "dfa52d02cd3d971a"
+        },
+        "riscv64/large": {
+          "median_us": 196.096,
+          "peak_kib": 95.3,
+          "total_kib": 130.5,
+          "allocs": 12,
+          "bytes": 82108,
+          "checksum": "e5bc5489f7cbf111"
+        },
+        "riscv64/huge": {
+          "median_us": 1625.131,
+          "peak_kib": 700.7,
+          "total_kib": 944.7,
+          "allocs": 14,
+          "bytes": 647324,
+          "checksum": "5de56748c643ba56"
+        }
+      },
+      {
+        "aarch64/small": {
+          "median_us": 3.265,
+          "peak_kib": 1.5,
+          "total_kib": 2.0,
+          "allocs": 8,
+          "bytes": 628,
+          "checksum": "6f2718a698a092e3"
+        },
+        "aarch64/medium": {
+          "median_us": 41.923,
+          "peak_kib": 20.3,
+          "total_kib": 24.6,
+          "allocs": 19,
+          "bytes": 12204,
+          "checksum": "eec9ae34d90fbce1"
+        },
+        "aarch64/large": {
+          "median_us": 416.057,
+          "peak_kib": 141.0,
+          "total_kib": 172.0,
+          "allocs": 23,
+          "bytes": 105292,
+          "checksum": "178c0954499421f5"
+        },
+        "aarch64/huge": {
+          "median_us": 2289.122,
+          "peak_kib": 656.5,
+          "total_kib": 894.0,
+          "allocs": 25,
+          "bytes": 528004,
+          "checksum": "f50ed22d002e5218"
+        },
+        "x86_64/small": {
+          "median_us": 8.423,
+          "peak_kib": 3.2,
+          "total_kib": 4.8,
+          "allocs": 30,
+          "bytes": 771,
+          "checksum": "1c4caf5e3bb42620"
+        },
+        "x86_64/medium": {
+          "median_us": 135.715,
+          "peak_kib": 29.7,
+          "total_kib": 45.9,
+          "allocs": 44,
+          "bytes": 17544,
+          "checksum": "146ba5d10fb9183e"
+        },
+        "x86_64/large": {
+          "median_us": 1487.373,
+          "peak_kib": 216.5,
+          "total_kib": 307.0,
+          "allocs": 51,
+          "bytes": 159512,
+          "checksum": "b424b161a20ddf06"
+        },
+        "x86_64/huge": {
+          "median_us": 6855.75,
+          "peak_kib": 1013.2,
+          "total_kib": 1508.7,
+          "allocs": 59,
+          "bytes": 815270,
+          "checksum": "11d5340668e1a22c"
+        },
+        "riscv64/small": {
+          "median_us": 1.762,
+          "peak_kib": 1.2,
+          "total_kib": 1.2,
+          "allocs": 3,
+          "bytes": 620,
+          "checksum": "7edaef0dbf6c7d65"
+        },
+        "riscv64/medium": {
+          "median_us": 18.598,
+          "peak_kib": 12.3,
+          "total_kib": 14.9,
+          "allocs": 11,
+          "bytes": 9596,
+          "checksum": "dfa52d02cd3d971a"
+        },
+        "riscv64/large": {
+          "median_us": 194.243,
+          "peak_kib": 95.3,
+          "total_kib": 130.5,
+          "allocs": 12,
+          "bytes": 82108,
+          "checksum": "e5bc5489f7cbf111"
+        },
+        "riscv64/huge": {
+          "median_us": 1636.578,
+          "peak_kib": 700.7,
+          "total_kib": 944.7,
+          "allocs": 14,
+          "bytes": 647324,
+          "checksum": "5de56748c643ba56"
+        }
+      },
+      {
+        "aarch64/small": {
+          "median_us": 3.265,
+          "peak_kib": 1.5,
+          "total_kib": 2.0,
+          "allocs": 8,
+          "bytes": 628,
+          "checksum": "6f2718a698a092e3"
+        },
+        "aarch64/medium": {
+          "median_us": 42.605,
+          "peak_kib": 20.3,
+          "total_kib": 24.6,
+          "allocs": 19,
+          "bytes": 12204,
+          "checksum": "eec9ae34d90fbce1"
+        },
+        "aarch64/large": {
+          "median_us": 427.725,
+          "peak_kib": 141.0,
+          "total_kib": 172.0,
+          "allocs": 23,
+          "bytes": 105292,
+          "checksum": "178c0954499421f5"
+        },
+        "aarch64/huge": {
+          "median_us": 2390.165,
+          "peak_kib": 656.5,
+          "total_kib": 894.0,
+          "allocs": 25,
+          "bytes": 528004,
+          "checksum": "f50ed22d002e5218"
+        },
+        "x86_64/small": {
+          "median_us": 8.332,
+          "peak_kib": 3.2,
+          "total_kib": 4.8,
+          "allocs": 30,
+          "bytes": 771,
+          "checksum": "1c4caf5e3bb42620"
+        },
+        "x86_64/medium": {
+          "median_us": 126.15,
+          "peak_kib": 29.7,
+          "total_kib": 45.9,
+          "allocs": 44,
+          "bytes": 17544,
+          "checksum": "146ba5d10fb9183e"
+        },
+        "x86_64/large": {
+          "median_us": 1459.592,
+          "peak_kib": 216.5,
+          "total_kib": 307.0,
+          "allocs": 51,
+          "bytes": 159512,
+          "checksum": "b424b161a20ddf06"
+        },
+        "x86_64/huge": {
+          "median_us": 6955.55,
+          "peak_kib": 1013.2,
+          "total_kib": 1508.7,
+          "allocs": 59,
+          "bytes": 815270,
+          "checksum": "11d5340668e1a22c"
+        },
+        "riscv64/small": {
+          "median_us": 1.742,
+          "peak_kib": 1.2,
+          "total_kib": 1.2,
+          "allocs": 3,
+          "bytes": 620,
+          "checksum": "7edaef0dbf6c7d65"
+        },
+        "riscv64/medium": {
+          "median_us": 18.338,
+          "peak_kib": 12.3,
+          "total_kib": 14.9,
+          "allocs": 11,
+          "bytes": 9596,
+          "checksum": "dfa52d02cd3d971a"
+        },
+        "riscv64/large": {
+          "median_us": 197.999,
+          "peak_kib": 95.3,
+          "total_kib": 130.5,
+          "allocs": 12,
+          "bytes": 82108,
+          "checksum": "e5bc5489f7cbf111"
+        },
+        "riscv64/huge": {
+          "median_us": 1626.413,
+          "peak_kib": 700.7,
+          "total_kib": 944.7,
+          "allocs": 14,
+          "bytes": 647324,
+          "checksum": "5de56748c643ba56"
+        }
+      },
+      {
+        "aarch64/small": {
+          "median_us": 3.254,
+          "peak_kib": 1.5,
+          "total_kib": 2.0,
+          "allocs": 8,
+          "bytes": 628,
+          "checksum": "6f2718a698a092e3"
+        },
+        "aarch64/medium": {
+          "median_us": 42.985,
+          "peak_kib": 20.3,
+          "total_kib": 24.6,
+          "allocs": 19,
+          "bytes": 12204,
+          "checksum": "eec9ae34d90fbce1"
+        },
+        "aarch64/large": {
+          "median_us": 427.214,
+          "peak_kib": 141.0,
+          "total_kib": 172.0,
+          "allocs": 23,
+          "bytes": 105292,
+          "checksum": "178c0954499421f5"
+        },
+        "aarch64/huge": {
+          "median_us": 2333.288,
+          "peak_kib": 656.5,
+          "total_kib": 894.0,
+          "allocs": 25,
+          "bytes": 528004,
+          "checksum": "f50ed22d002e5218"
+        },
+        "x86_64/small": {
+          "median_us": 8.432,
+          "peak_kib": 3.2,
+          "total_kib": 4.8,
+          "allocs": 30,
+          "bytes": 771,
+          "checksum": "1c4caf5e3bb42620"
+        },
+        "x86_64/medium": {
+          "median_us": 133.171,
+          "peak_kib": 29.7,
+          "total_kib": 45.9,
+          "allocs": 44,
+          "bytes": 17544,
+          "checksum": "146ba5d10fb9183e"
+        },
+        "x86_64/large": {
+          "median_us": 1492.421,
+          "peak_kib": 216.5,
+          "total_kib": 307.0,
+          "allocs": 51,
+          "bytes": 159512,
+          "checksum": "b424b161a20ddf06"
+        },
+        "x86_64/huge": {
+          "median_us": 6959.275,
+          "peak_kib": 1013.2,
+          "total_kib": 1508.7,
+          "allocs": 59,
+          "bytes": 815270,
+          "checksum": "11d5340668e1a22c"
+        },
+        "riscv64/small": {
+          "median_us": 1.813,
+          "peak_kib": 1.2,
+          "total_kib": 1.2,
+          "allocs": 3,
+          "bytes": 620,
+          "checksum": "7edaef0dbf6c7d65"
+        },
+        "riscv64/medium": {
+          "median_us": 18.397,
+          "peak_kib": 12.3,
+          "total_kib": 14.9,
+          "allocs": 11,
+          "bytes": 9596,
+          "checksum": "dfa52d02cd3d971a"
+        },
+        "riscv64/large": {
+          "median_us": 204.018,
+          "peak_kib": 95.3,
+          "total_kib": 130.5,
+          "allocs": 12,
+          "bytes": 82108,
+          "checksum": "e5bc5489f7cbf111"
+        },
+        "riscv64/huge": {
+          "median_us": 1653.454,
+          "peak_kib": 700.7,
+          "total_kib": 944.7,
+          "allocs": 14,
+          "bytes": 647324,
+          "checksum": "5de56748c643ba56"
+        }
+      }
+    ],
+    "candidate": [
+      {
+        "aarch64/small": {
+          "median_us": 3.355,
+          "peak_kib": 1.6,
+          "total_kib": 2.4,
+          "allocs": 10,
+          "bytes": 580,
+          "checksum": "21c04e77098b6ba3"
+        },
+        "aarch64/medium": {
+          "median_us": 44.577,
+          "peak_kib": 19.3,
+          "total_kib": 24.4,
+          "allocs": 19,
+          "bytes": 11424,
+          "checksum": "b83a3d37606e0862"
+        },
+        "aarch64/large": {
+          "median_us": 443.609,
+          "peak_kib": 138.9,
+          "total_kib": 172.1,
+          "allocs": 23,
+          "bytes": 101552,
+          "checksum": "24b8bc362ffb094b"
+        },
+        "aarch64/huge": {
+          "median_us": 2380.511,
+          "peak_kib": 643.6,
+          "total_kib": 886.6,
+          "allocs": 25,
+          "bytes": 511648,
+          "checksum": "77ab2ccba27a82b9"
+        },
+        "x86_64/small": {
+          "median_us": 8.563,
+          "peak_kib": 3.3,
+          "total_kib": 5.1,
+          "allocs": 31,
+          "bytes": 728,
+          "checksum": "4a831a0ff7fe9919"
+        },
+        "x86_64/medium": {
+          "median_us": 125.76,
+          "peak_kib": 29.1,
+          "total_kib": 46.6,
+          "allocs": 43,
+          "bytes": 15512,
+          "checksum": "cbd76d32259b9de5"
+        },
+        "x86_64/large": {
+          "median_us": 1512.611,
+          "peak_kib": 202.2,
+          "total_kib": 300.5,
+          "allocs": 50,
+          "bytes": 136261,
+          "checksum": "98bc38bd3781e00d"
+        },
+        "x86_64/huge": {
+          "median_us": 6718.562,
+          "peak_kib": 916.6,
+          "total_kib": 1436.3,
+          "allocs": 58,
+          "bytes": 689401,
+          "checksum": "fadc4b2420d68be7"
+        },
+        "riscv64/small": {
+          "median_us": 1.822,
+          "peak_kib": 1.2,
+          "total_kib": 1.2,
+          "allocs": 3,
+          "bytes": 464,
+          "checksum": "8c68e3deadbc4de9"
+        },
+        "riscv64/medium": {
+          "median_us": 20.281,
+          "peak_kib": 11.5,
+          "total_kib": 14.2,
+          "allocs": 11,
+          "bytes": 8208,
+          "checksum": "a472f65cae029684"
+        },
+        "riscv64/large": {
+          "median_us": 215.234,
+          "peak_kib": 89.2,
+          "total_kib": 125.0,
+          "allocs": 12,
+          "bytes": 74976,
+          "checksum": "2fb6d44d3599c92f"
+        },
+        "riscv64/huge": {
+          "median_us": 1628.546,
+          "peak_kib": 434.9,
+          "total_kib": 680.6,
+          "allocs": 14,
+          "bytes": 380136,
+          "checksum": "2c915e615a3c78e"
+        }
+      },
+      {
+        "aarch64/small": {
+          "median_us": 3.365,
+          "peak_kib": 1.6,
+          "total_kib": 2.4,
+          "allocs": 10,
+          "bytes": 580,
+          "checksum": "21c04e77098b6ba3"
+        },
+        "aarch64/medium": {
+          "median_us": 44.537,
+          "peak_kib": 19.3,
+          "total_kib": 24.4,
+          "allocs": 19,
+          "bytes": 11424,
+          "checksum": "b83a3d37606e0862"
+        },
+        "aarch64/large": {
+          "median_us": 476.87,
+          "peak_kib": 138.9,
+          "total_kib": 172.1,
+          "allocs": 23,
+          "bytes": 101552,
+          "checksum": "24b8bc362ffb094b"
+        },
+        "aarch64/huge": {
+          "median_us": 2512.249,
+          "peak_kib": 643.6,
+          "total_kib": 886.6,
+          "allocs": 25,
+          "bytes": 511648,
+          "checksum": "77ab2ccba27a82b9"
+        },
+        "x86_64/small": {
+          "median_us": 8.562,
+          "peak_kib": 3.3,
+          "total_kib": 5.1,
+          "allocs": 31,
+          "bytes": 728,
+          "checksum": "4a831a0ff7fe9919"
+        },
+        "x86_64/medium": {
+          "median_us": 129.215,
+          "peak_kib": 29.1,
+          "total_kib": 46.6,
+          "allocs": 43,
+          "bytes": 15512,
+          "checksum": "cbd76d32259b9de5"
+        },
+        "x86_64/large": {
+          "median_us": 1453.111,
+          "peak_kib": 202.2,
+          "total_kib": 300.5,
+          "allocs": 50,
+          "bytes": 136261,
+          "checksum": "98bc38bd3781e00d"
+        },
+        "x86_64/huge": {
+          "median_us": 6768.297,
+          "peak_kib": 916.6,
+          "total_kib": 1436.3,
+          "allocs": 58,
+          "bytes": 689401,
+          "checksum": "fadc4b2420d68be7"
+        },
+        "riscv64/small": {
+          "median_us": 1.822,
+          "peak_kib": 1.2,
+          "total_kib": 1.2,
+          "allocs": 3,
+          "bytes": 464,
+          "checksum": "8c68e3deadbc4de9"
+        },
+        "riscv64/medium": {
+          "median_us": 20.471,
+          "peak_kib": 11.5,
+          "total_kib": 14.2,
+          "allocs": 11,
+          "bytes": 8208,
+          "checksum": "a472f65cae029684"
+        },
+        "riscv64/large": {
+          "median_us": 221.674,
+          "peak_kib": 89.2,
+          "total_kib": 125.0,
+          "allocs": 12,
+          "bytes": 74976,
+          "checksum": "2fb6d44d3599c92f"
+        },
+        "riscv64/huge": {
+          "median_us": 1673.785,
+          "peak_kib": 434.9,
+          "total_kib": 680.6,
+          "allocs": 14,
+          "bytes": 380136,
+          "checksum": "2c915e615a3c78e"
+        }
+      },
+      {
+        "aarch64/small": {
+          "median_us": 3.355,
+          "peak_kib": 1.6,
+          "total_kib": 2.4,
+          "allocs": 10,
+          "bytes": 580,
+          "checksum": "21c04e77098b6ba3"
+        },
+        "aarch64/medium": {
+          "median_us": 45.098,
+          "peak_kib": 19.3,
+          "total_kib": 24.4,
+          "allocs": 19,
+          "bytes": 11424,
+          "checksum": "b83a3d37606e0862"
+        },
+        "aarch64/large": {
+          "median_us": 476.458,
+          "peak_kib": 138.9,
+          "total_kib": 172.1,
+          "allocs": 23,
+          "bytes": 101552,
+          "checksum": "24b8bc362ffb094b"
+        },
+        "aarch64/huge": {
+          "median_us": 2504.587,
+          "peak_kib": 643.6,
+          "total_kib": 886.6,
+          "allocs": 25,
+          "bytes": 511648,
+          "checksum": "77ab2ccba27a82b9"
+        },
+        "x86_64/small": {
+          "median_us": 8.553,
+          "peak_kib": 3.3,
+          "total_kib": 5.1,
+          "allocs": 31,
+          "bytes": 728,
+          "checksum": "4a831a0ff7fe9919"
+        },
+        "x86_64/medium": {
+          "median_us": 128.093,
+          "peak_kib": 29.1,
+          "total_kib": 46.6,
+          "allocs": 43,
+          "bytes": 15512,
+          "checksum": "cbd76d32259b9de5"
+        },
+        "x86_64/large": {
+          "median_us": 1582.217,
+          "peak_kib": 202.2,
+          "total_kib": 300.5,
+          "allocs": 50,
+          "bytes": 136261,
+          "checksum": "98bc38bd3781e00d"
+        },
+        "x86_64/huge": {
+          "median_us": 6922.02,
+          "peak_kib": 916.6,
+          "total_kib": 1436.3,
+          "allocs": 58,
+          "bytes": 689401,
+          "checksum": "fadc4b2420d68be7"
+        },
+        "riscv64/small": {
+          "median_us": 1.823,
+          "peak_kib": 1.2,
+          "total_kib": 1.2,
+          "allocs": 3,
+          "bytes": 464,
+          "checksum": "8c68e3deadbc4de9"
+        },
+        "riscv64/medium": {
+          "median_us": 20.431,
+          "peak_kib": 11.5,
+          "total_kib": 14.2,
+          "allocs": 11,
+          "bytes": 8208,
+          "checksum": "a472f65cae029684"
+        },
+        "riscv64/large": {
+          "median_us": 227.493,
+          "peak_kib": 89.2,
+          "total_kib": 125.0,
+          "allocs": 12,
+          "bytes": 74976,
+          "checksum": "2fb6d44d3599c92f"
+        },
+        "riscv64/huge": {
+          "median_us": 1651.0,
+          "peak_kib": 434.9,
+          "total_kib": 680.6,
+          "allocs": 14,
+          "bytes": 380136,
+          "checksum": "2c915e615a3c78e"
+        }
+      },
+      {
+        "aarch64/small": {
+          "median_us": 3.355,
+          "peak_kib": 1.6,
+          "total_kib": 2.4,
+          "allocs": 10,
+          "bytes": 580,
+          "checksum": "21c04e77098b6ba3"
+        },
+        "aarch64/medium": {
+          "median_us": 44.206,
+          "peak_kib": 19.3,
+          "total_kib": 24.4,
+          "allocs": 19,
+          "bytes": 11424,
+          "checksum": "b83a3d37606e0862"
+        },
+        "aarch64/large": {
+          "median_us": 445.492,
+          "peak_kib": 138.9,
+          "total_kib": 172.1,
+          "allocs": 23,
+          "bytes": 101552,
+          "checksum": "24b8bc362ffb094b"
+        },
+        "aarch64/huge": {
+          "median_us": 2369.694,
+          "peak_kib": 643.6,
+          "total_kib": 886.6,
+          "allocs": 25,
+          "bytes": 511648,
+          "checksum": "77ab2ccba27a82b9"
+        },
+        "x86_64/small": {
+          "median_us": 8.603,
+          "peak_kib": 3.3,
+          "total_kib": 5.1,
+          "allocs": 31,
+          "bytes": 728,
+          "checksum": "4a831a0ff7fe9919"
+        },
+        "x86_64/medium": {
+          "median_us": 137.317,
+          "peak_kib": 29.1,
+          "total_kib": 46.6,
+          "allocs": 43,
+          "bytes": 15512,
+          "checksum": "cbd76d32259b9de5"
+        },
+        "x86_64/large": {
+          "median_us": 1541.945,
+          "peak_kib": 202.2,
+          "total_kib": 300.5,
+          "allocs": 50,
+          "bytes": 136261,
+          "checksum": "98bc38bd3781e00d"
+        },
+        "x86_64/huge": {
+          "median_us": 7141.418,
+          "peak_kib": 916.6,
+          "total_kib": 1436.3,
+          "allocs": 58,
+          "bytes": 689401,
+          "checksum": "fadc4b2420d68be7"
+        },
+        "riscv64/small": {
+          "median_us": 1.873,
+          "peak_kib": 1.2,
+          "total_kib": 1.2,
+          "allocs": 3,
+          "bytes": 464,
+          "checksum": "8c68e3deadbc4de9"
+        },
+        "riscv64/medium": {
+          "median_us": 20.37,
+          "peak_kib": 11.5,
+          "total_kib": 14.2,
+          "allocs": 11,
+          "bytes": 8208,
+          "checksum": "a472f65cae029684"
+        },
+        "riscv64/large": {
+          "median_us": 224.719,
+          "peak_kib": 89.2,
+          "total_kib": 125.0,
+          "allocs": 12,
+          "bytes": 74976,
+          "checksum": "2fb6d44d3599c92f"
+        },
+        "riscv64/huge": {
+          "median_us": 1638.962,
+          "peak_kib": 434.9,
+          "total_kib": 680.6,
+          "allocs": 14,
+          "bytes": 380136,
+          "checksum": "2c915e615a3c78e"
+        }
+      },
+      {
+        "aarch64/small": {
+          "median_us": 3.355,
+          "peak_kib": 1.6,
+          "total_kib": 2.4,
+          "allocs": 10,
+          "bytes": 580,
+          "checksum": "21c04e77098b6ba3"
+        },
+        "aarch64/medium": {
+          "median_us": 46.4,
+          "peak_kib": 19.3,
+          "total_kib": 24.4,
+          "allocs": 19,
+          "bytes": 11424,
+          "checksum": "b83a3d37606e0862"
+        },
+        "aarch64/large": {
+          "median_us": 465.902,
+          "peak_kib": 138.9,
+          "total_kib": 172.1,
+          "allocs": 23,
+          "bytes": 101552,
+          "checksum": "24b8bc362ffb094b"
+        },
+        "aarch64/huge": {
+          "median_us": 2436.064,
+          "peak_kib": 643.6,
+          "total_kib": 886.6,
+          "allocs": 25,
+          "bytes": 511648,
+          "checksum": "77ab2ccba27a82b9"
+        },
+        "x86_64/small": {
+          "median_us": 8.583,
+          "peak_kib": 3.3,
+          "total_kib": 5.1,
+          "allocs": 31,
+          "bytes": 728,
+          "checksum": "4a831a0ff7fe9919"
+        },
+        "x86_64/medium": {
+          "median_us": 136.356,
+          "peak_kib": 29.1,
+          "total_kib": 46.6,
+          "allocs": 43,
+          "bytes": 15512,
+          "checksum": "cbd76d32259b9de5"
+        },
+        "x86_64/large": {
+          "median_us": 1543.127,
+          "peak_kib": 202.2,
+          "total_kib": 300.5,
+          "allocs": 50,
+          "bytes": 136261,
+          "checksum": "98bc38bd3781e00d"
+        },
+        "x86_64/huge": {
+          "median_us": 6797.08,
+          "peak_kib": 916.6,
+          "total_kib": 1436.3,
+          "allocs": 58,
+          "bytes": 689401,
+          "checksum": "fadc4b2420d68be7"
+        },
+        "riscv64/small": {
+          "median_us": 1.823,
+          "peak_kib": 1.2,
+          "total_kib": 1.2,
+          "allocs": 3,
+          "bytes": 464,
+          "checksum": "8c68e3deadbc4de9"
+        },
+        "riscv64/medium": {
+          "median_us": 20.371,
+          "peak_kib": 11.5,
+          "total_kib": 14.2,
+          "allocs": 11,
+          "bytes": 8208,
+          "checksum": "a472f65cae029684"
+        },
+        "riscv64/large": {
+          "median_us": 225.05,
+          "peak_kib": 89.2,
+          "total_kib": 125.0,
+          "allocs": 12,
+          "bytes": 74976,
+          "checksum": "2fb6d44d3599c92f"
+        },
+        "riscv64/huge": {
+          "median_us": 1687.255,
+          "peak_kib": 434.9,
+          "total_kib": 680.6,
+          "allocs": 14,
+          "bytes": 380136,
+          "checksum": "2c915e615a3c78e"
+        }
+      }
+    ]
+  }
+}

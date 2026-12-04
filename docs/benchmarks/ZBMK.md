@@ -2,7 +2,7 @@
 
 The published charts at the top of the [README](../../README.md) still come from
 [`scripts/bench_asmjit.py`](../../scripts/bench_asmjit.py) and
-[`scripts/bench_charts.py`](../../scripts/bench_charts.py), measured on the Lima VM
+[`scripts/bench_charts.py`](../../scripts/bench_charts.py), measured in the environment
 described in [ENVIRONMENT.md](ENVIRONMENT.md). This document is the **zbmk** path:
 the same two harnesses (`zig-out/bin/bench_x86_64` and `bench/asmjit_bench`) are
 run by [zbmk](https://github.com/pyrlyn/zbmk) and the JSON report is drawn by
@@ -54,7 +54,7 @@ skip `cargo install`.
 ## Disable
 
 The existing `scripts/bench_asmjit.py` path is unchanged and remains the source of
-the README charts until a VM campaign using zbmk is committed. To skip zbmk, do
+the README charts until a campaign using zbmk is committed. To skip zbmk, do
 not run the `bench` / `bench-charts` tasks. To skip one runtime in a run, pass
 `-- --runtime zjit` (or `asmjit`). A missing harness makes that runtime
 `unavailable`; other runtimes still run. To take a runtime out of the suite file
@@ -73,7 +73,7 @@ draws charts in a temporary directory; it does not overwrite published data.
 
 ## Limitations
 
-- Official numbers on the Lima VM have not been re-collected with zbmk in this
+- Official numbers have not been re-collected with zbmk in this
   change; do not treat a local `mise run bench` as a replacement for
   `docs/benchmarks/results.json`.
 - One zbmk case covers every emit scenario, because the harnesses have a single
