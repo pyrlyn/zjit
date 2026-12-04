@@ -45,16 +45,31 @@ pub fn place(conv: Conv, tys: []const ir.Type, out: []Place) u32 {
 /// On Apple AArch64 narrow GP values take their stated natural stack width.
 /// Callers must verify length and integer-only metadata before placement.
 pub fn placeWithArgAbi(conv: Conv, tys: []const ir.Type, metas: []const ir.ArgAbi, out: []Place) u32 {
-    return placeImpl(conv, tys, metas, out, false);
+    return placeImpl(conv, tys, metas, &.{}, out, false);
 }
 
 /// Opt-in AArch64 short-vector ABI. Existing `place` and `placeWithArgAbi`
 /// retain scalar classification. All current IR vector types are 16 bytes.
 pub fn placeAarch64Vector(apple: bool, tys: []const ir.Type, metas: []const ir.ArgAbi, out: []Place) u32 {
-    return placeImpl(if (apple) .apple_arm64 else .aapcs64, tys, metas, out, true);
+    return placeImpl(if (apple) .apple_arm64 else .aapcs64, tys, metas, &.{}, out, true);
 }
 
-fn placeImpl(conv: Conv, tys: []const ir.Type, metas: []const ir.ArgAbi, out: []Place, comptime vectors: bool) u32 {
+/// Checked shape-aware Apple AArch64 layout for the future opaque transport path.
+/// Missing shape metadata retains the existing vector layout. A non-null shape
+/// requires the v2i64 FP carrier and cannot also be a narrow integer argument.
+/// This is a layout-only API; compilation of these shapes is not yet enabled.
+pub fn placeAppleVectorShapes(tys: []const ir.Type, metas: []const ir.ArgAbi, shapes: []const ?ir.VectorShape, out: []Place) error{InvalidShape}!u32 {
+    if (tys.len > ir.max_args or out.len < tys.len or
+        (metas.len != 0 and metas.len != tys.len) or
+        (shapes.len != 0 and shapes.len != tys.len)) return error.InvalidShape;
+    for (tys, 0..) |tp, i| {
+        if (metas.len != 0 and metas[i].narrow() and tp != .i64) return error.InvalidShape;
+        if (shapes.len != 0 and shapes[i] != null and tp != .v2i64) return error.InvalidShape;
+    }
+    return placeImpl(.apple_arm64, tys, metas, shapes, out, true);
+}
+
+fn placeImpl(conv: Conv, tys: []const ir.Type, metas: []const ir.ArgAbi, shapes: []const ?ir.VectorShape, out: []Place, comptime vectors: bool) u32 {
     std.debug.assert(metas.len == 0 or metas.len == tys.len);
     var ng: u8 = 0;
     var nf: u8 = 0;
@@ -69,7 +84,7 @@ fn placeImpl(conv: Conv, tys: []const ir.Type, metas: []const ir.ArgAbi, out: []
             ng += 1;
         } else {
             const size: u32 = if (vectors and tp.isVector())
-                tp.size()
+                if (shapes.len != 0) if (shapes[i]) |shape| shape.bytes() else tp.size() else tp.size()
             else if (conv.natural_stack)
                 if (metas.len != 0 and metas[i].narrow()) metas[i].width.bytes() else tp.size()
             else
@@ -153,4 +168,29 @@ test "abi: opt-in AArch64 128-bit vectors share FP registers and use aligned sta
     // No new interpretation for clients of the legacy scalar classifier.
     try t.expect(!isFp(.v2i64));
     try t.expectEqual(Place{ .gp = 0 }, results(.v2i64, null)[0]);
+}
+
+test "abi: opaque vector shapes use the stock Apple D/Q stack widths" {
+    const tys = [_]ir.Type{ .f32, .v2i64, .f32, .f32, .f32, .f32, .f32, .f32, .f32, .v2i64, .v2i64, .f32, .i64 };
+    const shapes = [_]?ir.VectorShape{ null, .i8x8, null, null, null, null, null, null, null, .i64x1, .i8x16, null, null };
+    var out: [tys.len]Place = undefined;
+    try t.expectEqual(@as(u32, 36), try placeAppleVectorShapes(&tys, &.{}, &shapes, &out));
+    for (0..8) |i| try t.expectEqual(Place{ .fp = @intCast(i) }, out[i]);
+    for ([_]u32{ 0, 8, 16, 32 }, out[8..12]) |offset, actual| try t.expectEqual(Place{ .stack = offset }, actual);
+    try t.expectEqual(Place{ .gp = 0 }, out[12]);
+    // Empty shape metadata is exactly the existing Q layout.
+    var legacy: [tys.len]Place = undefined;
+    const size = placeAarch64Vector(true, &tys, &.{}, &legacy);
+    try t.expectEqual(size, try placeAppleVectorShapes(&tys, &.{}, &.{}, &out));
+    try t.expectEqual(legacy, out);
+}
+
+test "abi: opaque layout rejects malformed input before touching output" {
+    var out = [_]Place{.{ .gp = 7 }};
+    try t.expectError(error.InvalidShape, placeAppleVectorShapes(&.{.i64}, &.{}, &.{.i8x8}, &out));
+    try t.expectError(error.InvalidShape, placeAppleVectorShapes(&.{.v2i64}, &.{.{ .width = .w8 }}, &.{.i8x8}, &out));
+    try t.expectError(error.InvalidShape, placeAppleVectorShapes(&.{.v2i64}, &.{}, &.{ .i8x8, .i16x8 }, &out));
+    try t.expectError(error.InvalidShape, placeAppleVectorShapes(&.{ .v2i64, .v2i64 }, &.{}, &.{}, &out));
+    try t.expectEqual(Place{ .gp = 7 }, out[0]);
+    for ([_]ir.VectorShape{ .i8x8, .i64x1, .i8x16, .i16x8 }, [_]u8{ 8, 1, 16, 8 }) |shape, lanes| try t.expectEqual(lanes, shape.lanes());
 }

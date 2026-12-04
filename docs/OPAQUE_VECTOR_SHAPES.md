@@ -4,7 +4,9 @@ ZRust's real Apple ARM64 diagnostic inventory after integrating the existing
 four Q-vector types still includes u8x8, u64x1, u8x16, u16x8 and
 signed byte/mask counterparts. The existing v4i32/v2i64/v4f32/v2f64
 calling convention cannot express these shapes. This draft does not enable
-them, change any API, or claim that SIMD arithmetic now works.
+them, change any existing API, or claim that SIMD arithmetic now works.
+The first implemented checkpoint adds only a new shape enum and a checked
+layout helper; no Func shape table or compiler activation exists yet.
 
 ## Compatibility fence
 
@@ -48,8 +50,11 @@ q2 at sp+16. Reproduce without project code:
 clang -target arm64-apple-macos -O2 -S tests/objects/vector_shapes_oracle.c -o -
 ```
 
-Add a separate additive placement API from the existing `abi.placeAarch64Vector`
-rather than reinterpret old public calls. Exact D ABI boundary load/store
+The additive `abi.placeAppleVectorShapes` is now implemented separately from
+`abi.placeAarch64Vector`; legacy callers retain the original layout. Its
+optional per-argument shapes require the v2i64 carrier, reject conflicting
+narrow integer metadata and malformed lengths before mutating outputs.
+Focused `zig test src/core/abi.zig` passed 26/26, including legacy IR tests. Exact D ABI boundary load/store
 uses .d (8 bytes); Q uses .q (16 bytes). Internal FP register moves and
 private Q spill slots may preserve extra bits, but no D result/store/stack
 argument may externally read or write the high half. Audit incoming/outgoing

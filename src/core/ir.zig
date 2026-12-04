@@ -109,6 +109,30 @@ pub const Type = enum {
         };
     }
 };
+/// Opaque integer vector payload metadata, separate from the legacy public Type enum.
+pub const VectorShape = enum {
+    i8x8,
+    i64x1,
+    i8x16,
+    i16x8,
+
+    pub fn bytes(shape: VectorShape) u8 {
+        return switch (shape) {
+            .i8x8, .i64x1 => 8,
+            .i8x16, .i16x8 => 16,
+        };
+    }
+    pub fn laneBits(shape: VectorShape) u8 {
+        return switch (shape) {
+            .i8x8, .i8x16 => 8,
+            .i16x8 => 16,
+            .i64x1 => 64,
+        };
+    }
+    pub fn lanes(shape: VectorShape) u8 {
+        return shape.bytes() * 8 / shape.laneBits();
+    }
+};
 pub const TArith = enum { add, sub, mul, div, min, max, @"and", @"or", xor };
 pub const FCond = enum { eq, ne, lt, le, gt, ge };
 /// Raw value of a vreg in the interpreter (scalars in the low bits).
