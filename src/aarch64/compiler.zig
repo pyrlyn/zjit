@@ -1393,7 +1393,7 @@ fn callSite(gpa: std.mem.Allocator, u: *unwind.Info, f: *const ir.Func, x: anyty
 const typed_call_words = 16;
 
 pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: Options) !Stats {
-    if (!opts.apple and (f0.hasArgAbi() or f0.vector_abi)) return error.UnsupportedType;
+    if (f0.hasVectorShapes() or (!opts.apple and (f0.hasArgAbi() or f0.vector_abi))) return error.UnsupportedType;
     var scratch_bytes: [2048]u8 = undefined;
     var temp_alloc = @import("../core/scratch.zig").Scratch.init(&scratch_bytes, backing);
     const gpa = temp_alloc.allocator();

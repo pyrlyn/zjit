@@ -213,6 +213,7 @@ pub const Engine = struct {
 
     /// `reserve` + `define`. A failed `define` leaves the reserved id undefined.
     pub fn add(e: *Engine, f: *const ir.Func) !FuncId {
+        if (f.hasVectorShapes()) return error.UnsupportedType;
         const id = try e.reserve();
         try e.define(id, f);
         return id;
@@ -337,6 +338,7 @@ pub const Engine = struct {
 
     /// Validated engine copy of `f` with its counters (zeroed).
     fn prepare(e: *Engine, f: *const ir.Func) !Fn {
+        if (f.hasVectorShapes()) return error.UnsupportedType;
         try f.verify();
         e.gpa.free(try f.typeCheck(e.gpa));
         var g = try withEntry(e.gpa, f);

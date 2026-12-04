@@ -734,3 +734,30 @@ test "abi: public integer lower entrypoints refuse narrow metadata before emissi
     try t.expectError(error.UnsupportedType, @import("riscv/compiler.zig").lower(t.allocator, &f, assembler, .{}));
     try t.expectEqual(@as(usize, 0), cb.offset());
 }
+
+test "abi: opaque shape metadata refuses all emitters before code" {
+    var f = try ir.parse(t.allocator, "func f 1 v2i64 -> v2i64\nvector_abi\nvector_shape v0 i64x1\nvector_return i64x1\ne:\n  ret v0\n");
+    defer f.deinit();
+    if (opts.aarch64) {
+        for ([_]bool{ false, true }) |apple| {
+            var cb = CodeBuffer.init(t.allocator);
+            defer cb.deinit();
+            try t.expectError(error.UnsupportedType, @import("aarch64/compiler.zig").lower(t.allocator, &f, @import("aarch64/assembler.zig").Assembler.init(&cb), .{ .apple = apple }));
+            try t.expectEqual(@as(usize, 0), cb.offset());
+        }
+    }
+    if (opts.x86_64) {
+        var b = @import("x86_64/builder.zig").Builder.init(t.allocator);
+        defer b.deinit();
+        try t.expectError(error.UnsupportedType, @import("x86_64/compiler.zig").lower(t.allocator, &f, &b, .{}));
+        try t.expectEqual(@as(usize, 0), b.count());
+        var b32 = @import("x86/builder.zig").Builder.init(t.allocator);
+        defer b32.deinit();
+        try t.expectError(error.UnsupportedType, @import("x86/compiler.zig").lower(t.allocator, &f, &b32, .{}));
+        try t.expectEqual(@as(usize, 0), b32.count());
+    }
+    var cb = CodeBuffer.init(t.allocator);
+    defer cb.deinit();
+    try t.expectError(error.UnsupportedType, @import("riscv/compiler.zig").lower(t.allocator, &f, @import("riscv/assembler.zig").Assembler.init(&cb), .{}));
+    try t.expectEqual(@as(usize, 0), cb.offset());
+}

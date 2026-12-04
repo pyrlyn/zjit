@@ -59,6 +59,7 @@ fn verify(module: c.LLVMModuleRef, diag: *api.Diagnostic) api.Error!void {
 }
 
 pub fn prepare(gpa: std.mem.Allocator, f: *const ir.Func, options: api.Options, diag: *api.Diagnostic) api.Error!Program {
+    if (f.hasVectorShapes()) return error.UnsupportedIr;
     f.verify() catch return error.InvalidIr;
     if (f.params > 4) return error.UnsupportedIr;
     for (f.blocks.items) |block| {

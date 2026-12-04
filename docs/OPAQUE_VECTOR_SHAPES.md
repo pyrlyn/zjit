@@ -5,8 +5,9 @@ four Q-vector types still includes u8x8, u64x1, u8x16, u16x8 and
 signed byte/mask counterparts. The existing v4i32/v2i64/v4f32/v2f64
 calling convention cannot express these shapes. This draft does not enable
 them, change any existing API, or claim that SIMD arithmetic now works.
-The first implemented checkpoint adds only a new shape enum and a checked
-layout helper; no Func shape table or compiler activation exists yet.
+The first checkpoint adds a shape enum and checked layout helper. The
+second implements optional Func metadata and checked text roundtrip; all
+codegen and interpreter paths still refuse the new metadata before emission.
 
 ## Compatibility fence
 
@@ -31,10 +32,14 @@ copies, pair/sret-vector cases, unsupported instructions, and shaped block
 parameters until their edge lowering is proven. Check every def/use, and
 reject shape metadata on non-carrier VRegs, out-of-range ids and duplicate
 definitions. Text format needs explicit top-level directives with duplicate
-and bounds checks; an old program reprints and recompiles identically. The
-lowerBlockParams clone path must preserve metadata or refuse before lowering.
-Public interpreter, non-Apple native lowering and optional LLVM lowering
-must explicitly refuse new metadata before emitting code.
+and bounds checks; an old program reprints and recompiles identically. Implemented text directives: `vector_shape vN i8x8`, etc., and
+`vector_return i8x8`; require `vector_abi` opt-in. Shape bindings are
+VReg-indexed with absent trailing entries null; the parser rejects duplicate
+or out-of-range bindings. The initial validator rejects shaped CFG edges,
+legacy lane operations and shape-changing copies. The lowerBlockParams,
+profiling clone, tiered engine, interpreter, optional LLVM and all native
+lowerers explicitly refuse the new metadata before emission.
+Focused ABI/IR tests 28/28 and all-emitter refusal test-core 5/5 passed.
 
 ## ABI proof
 

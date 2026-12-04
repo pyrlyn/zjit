@@ -510,7 +510,7 @@ fn analyze(A: std.mem.Allocator, gpa: std.mem.Allocator, clobbers: *std.ArrayLis
 }
 
 fn lowerInto(backing: std.mem.Allocator, f0: *const ir.Func, b: anytype, opts: Options) !Stats {
-    if (f0.hasArgAbi() or f0.vector_abi) return error.UnsupportedType;
+    if (f0.hasArgAbi() or f0.vector_abi or f0.hasVectorShapes()) return error.UnsupportedType;
     var scratch_bytes: [2048]u8 = undefined;
     var temp_alloc = @import("../core/scratch.zig").Scratch.init(&scratch_bytes, backing);
     const gpa = temp_alloc.allocator();
