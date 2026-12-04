@@ -2,32 +2,6 @@
 
 zjit is a machine code generator for Zig 0.17, in the spirit of AsmJit: assemblers for four architectures, an IR compiler with register allocation, an optimizer with a tiered engine, relocatable object files and a stable C ABI. Stdlib only by default. Licensed GPLv3 or commercial.
 
-## Overview
-
-| Layer | What it does | Zig API (`@import("pyrlyn_jit")`) | Code |
-|---|---|---|---|
-| Assemblers | Typed emitters that encode one instruction directly into a `CodeBuffer`: x86-64, AArch64, x86 (32-bit), RISC-V (RV64, RV32). `inst` and `vinst` cover the instruction tables generated from LLVM (GP, SSE to AVX-512, AVX10); the AArch64 table (base, NEON, SVE) is reachable through the C ABI (`pjit_a64_emit`). | `x86_64`, `aarch64`, `x86`, `riscv` | `src/x86_64/`, `src/aarch64/`, `src/x86/`, `src/riscv/` |
-| Builder | Node list over an Assembler with passes (dead code, jumps to the next block, branch shortening) and a text formatter. | `builder.BuilderT`, `x86_64_builder`, `aarch64_builder`, `x86_builder`, `riscv_builder` | `src/core/builder.zig`, `src/*/builder.zig` |
-| IR and Compilers | Text IR with parser, verifier and reference interpreter. The Compilers lower it through the register allocator and a Builder to x86-64, AArch64, x86 and RV64 code. Integer IR on all four; scalar float, 128-bit vectors and object-code features on x86-64 and AArch64. | `ir`, `x86_64_compiler`, `aarch64_compiler`, `x86_compiler`, `riscv_compiler` | `src/core/ir.zig`, `src/*/compiler.zig` |
-| Register allocator | Linear scan (default) or graph coloring (Chaitin-Briggs, `Config.algo = .graph`), run once per register class. | `regalloc`, `reg_classes` | `src/core/regalloc.zig`, `src/core/reg_classes.zig` |
-| Optimizer and engine | `.o0` to `.o2`: SSA, constant propagation, GVN, LICM, inlining, loop rotation, a loop vectorizer and block layout. The tiered engine profiles tier-0 code and tiers up hot functions. | `opt`, `engine` | `src/core/opt/`, `src/core/engine.zig` |
-| Runtime | W^X executable memory (`MAP_JIT` on Apple Silicon), optional dual RW/RX mapping, and a pool that packs many functions into shared chunks. macOS, Linux and Windows hosts. | `JitRuntime`, `JitPool` | `src/core/jit_runtime.zig`, `src/core/jit_pool.zig` |
-| Object files | Relocatable ELF64 (x86-64, AArch64) and Mach-O 64 (arm64, x86-64) with symbols, relocations, data sections, DWARF line tables and unwind data. | `object.Module` | `src/core/object.zig` |
-| Safety layer | Operand validation, ISA-form checks, CPU-feature checks and emission hooks. Chosen at comptime; free when off. | `safety`, `AssemblerT(.{...})` | `src/core/safety.zig` |
-| bc2jit | Compiles KXBC bytecode (v0, v1) to machine code for x86-64, AArch64 or RISC-V and runs it on the host. Optional LLVM backend (`-Dllvm-prefix`). | `bc2jit` module, `bc2jit` CLI | `bc2jit/` |
-| C ABI | Stable C API with a header-only C++ wrapper. Examples in C, C++, Rust and Zig. | `c_api` | `src/c_api.zig`, `include/`, `examples/` |
-
-Design points:
-
-- No vtables and no runtime dispatch in the Assembler. Each method encodes one instruction directly into the buffer.
-- Host and target are independent. You can emit x86-64 on an arm64 Mac; running the code needs target == host (x86-64 runs under Rosetta 2).
-- Backends are separate modules picked at build time (`-Dtargets=x86_64,aarch64`). x86 (32-bit) is part of the x86-64 build; RISC-V is always compiled.
-- Comparison with AsmJit and what is not covered: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
-
-## Names
-
-The project is zjit. Build artifacts use these names: Zig module `pyrlyn_jit` (bytecode module `bc2jit`), library `libpyrlyn-jit`, header `pyrlyn_jit.h`, C prefix `pjit_`, CMake package `pyrlyn-jit`, pkg-config `pyrlyn-jit`. Install and CMake details: [docs/BUILDING.md](docs/BUILDING.md).
-
 ## Benchmarks
 
 zjit vs AsmJit on the same six x86-64 codegen scenarios (straight-line ALU, calls, label
@@ -71,6 +45,32 @@ driven) is the slowest zjit path, so the gap is smallest there.
 Scope: these are codegen numbers (x86-64 code emitted on an aarch64 host); executing the
 generated code and `JitRuntime.add` are not part of this comparison. Method and older
 results: [docs/BENCHMARKS.md](docs/BENCHMARKS.md), [bench/RESULTS.md](bench/RESULTS.md).
+
+## Overview
+
+| Layer | What it does | Zig API (`@import("pyrlyn_jit")`) | Code |
+|---|---|---|---|
+| Assemblers | Typed emitters that encode one instruction directly into a `CodeBuffer`: x86-64, AArch64, x86 (32-bit), RISC-V (RV64, RV32). `inst` and `vinst` cover the instruction tables generated from LLVM (GP, SSE to AVX-512, AVX10); the AArch64 table (base, NEON, SVE) is reachable through the C ABI (`pjit_a64_emit`). | `x86_64`, `aarch64`, `x86`, `riscv` | `src/x86_64/`, `src/aarch64/`, `src/x86/`, `src/riscv/` |
+| Builder | Node list over an Assembler with passes (dead code, jumps to the next block, branch shortening) and a text formatter. | `builder.BuilderT`, `x86_64_builder`, `aarch64_builder`, `x86_builder`, `riscv_builder` | `src/core/builder.zig`, `src/*/builder.zig` |
+| IR and Compilers | Text IR with parser, verifier and reference interpreter. The Compilers lower it through the register allocator and a Builder to x86-64, AArch64, x86 and RV64 code. Integer IR on all four; scalar float, 128-bit vectors and object-code features on x86-64 and AArch64. | `ir`, `x86_64_compiler`, `aarch64_compiler`, `x86_compiler`, `riscv_compiler` | `src/core/ir.zig`, `src/*/compiler.zig` |
+| Register allocator | Linear scan (default) or graph coloring (Chaitin-Briggs, `Config.algo = .graph`), run once per register class. | `regalloc`, `reg_classes` | `src/core/regalloc.zig`, `src/core/reg_classes.zig` |
+| Optimizer and engine | `.o0` to `.o2`: SSA, constant propagation, GVN, LICM, inlining, loop rotation, a loop vectorizer and block layout. The tiered engine profiles tier-0 code and tiers up hot functions. | `opt`, `engine` | `src/core/opt/`, `src/core/engine.zig` |
+| Runtime | W^X executable memory (`MAP_JIT` on Apple Silicon), optional dual RW/RX mapping, and a pool that packs many functions into shared chunks. macOS, Linux and Windows hosts. | `JitRuntime`, `JitPool` | `src/core/jit_runtime.zig`, `src/core/jit_pool.zig` |
+| Object files | Relocatable ELF64 (x86-64, AArch64) and Mach-O 64 (arm64, x86-64) with symbols, relocations, data sections, DWARF line tables and unwind data. | `object.Module` | `src/core/object.zig` |
+| Safety layer | Operand validation, ISA-form checks, CPU-feature checks and emission hooks. Chosen at comptime; free when off. | `safety`, `AssemblerT(.{...})` | `src/core/safety.zig` |
+| bc2jit | Compiles KXBC bytecode (v0, v1) to machine code for x86-64, AArch64 or RISC-V and runs it on the host. Optional LLVM backend (`-Dllvm-prefix`). | `bc2jit` module, `bc2jit` CLI | `bc2jit/` |
+| C ABI | Stable C API with a header-only C++ wrapper. Examples in C, C++, Rust and Zig. | `c_api` | `src/c_api.zig`, `include/`, `examples/` |
+
+Design points:
+
+- No vtables and no runtime dispatch in the Assembler. Each method encodes one instruction directly into the buffer.
+- Host and target are independent. You can emit x86-64 on an arm64 Mac; running the code needs target == host (x86-64 runs under Rosetta 2).
+- Backends are separate modules picked at build time (`-Dtargets=x86_64,aarch64`). x86 (32-bit) is part of the x86-64 build; RISC-V is always compiled.
+- Comparison with AsmJit and what is not covered: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
+
+## Names
+
+The project is zjit. Build artifacts use these names: Zig module `pyrlyn_jit` (bytecode module `bc2jit`), library `libpyrlyn-jit`, header `pyrlyn_jit.h`, C prefix `pjit_`, CMake package `pyrlyn-jit`, pkg-config `pyrlyn-jit`. Install and CMake details: [docs/BUILDING.md](docs/BUILDING.md).
 
 ## Quick start
 
