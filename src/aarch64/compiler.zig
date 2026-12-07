@@ -1449,6 +1449,68 @@ fn callSite(gpa: std.mem.Allocator, u: *unwind.Info, f: *const ir.Func, x: anyty
 /// (code size bounds for branch ranges): a spilled stack argument or a far slot load.
 const typed_call_words = 16;
 
+const Hints = struct { gp: []ra.Hint, fp: []ra.Hint };
+
+/// Register preferences (`ra.Config.hints`) that make moves disappear: a parameter keeps the
+/// register it arrives in, a call argument or a returned value is made in the register it is
+/// passed in, a call result stays where it comes back, and the result of a copy takes the
+/// register of its source when that dies there. A preference only picks among the registers
+/// free over the whole interval, so it never adds a spill.
+fn registerHints(A: std.mem.Allocator, f: *const ir.Func, types: []const ir.Type, cv: abi.Conv, pplace: []const abi.Place) !Hints {
+    const n = @max(f.num_vregs, 1);
+    const h: Hints = .{ .gp = try A.alloc(ra.Hint, n), .fp = try A.alloc(ra.Hint, n) };
+    @memset(h.gp, .{});
+    @memset(h.fp, .{});
+    const H = struct {
+        hints: Hints,
+        types: []const ir.Type,
+        /// The first preference of a vreg wins (its earliest use).
+        fn reg(s: @This(), v: ir.VReg, p: abi.Place) void {
+            const into = if (rc.classOf(s.types[v]) == .fp) s.hints.fp else s.hints.gp;
+            const r: u8 = switch (p) {
+                inline .gp, .fp => |x| x,
+                .stack => return,
+            };
+            if ((p == .fp) != (rc.classOf(s.types[v]) == .fp)) return;
+            if (into[v].reg == ra.no_reg) into[v].reg = r;
+        }
+        fn vreg(s: @This(), v: ir.VReg, w: ir.VReg) void {
+            if (rc.classOf(s.types[v]) != rc.classOf(s.types[w])) return;
+            const into = if (rc.classOf(s.types[v]) == .fp) s.hints.fp else s.hints.gp;
+            if (into[v].vreg == std.math.maxInt(ra.VReg)) into[v].vreg = w;
+        }
+    };
+    const s: H = .{ .hints = h, .types = types };
+    // (x8, the indirect-result address, leaves for a scratch register before anything else.)
+    for (pplace, 0..) |p, i| if (!(p == .gp and p.gp == s2)) s.reg(@intCast(i), p);
+    for (f.blocks.items) |blk| for (blk.ops.items) |*o| switch (o.*) {
+        .copy => |x| s.vreg(x.dst, x.src),
+        .call => |x| if (x.tls) {
+            s.reg(x.dst, .{ .gp = 0 });
+        } else if (typedCall(types, x)) {
+            var places: [ir.max_args]abi.Place = undefined;
+            _ = try callPlaces(cv, f, types, x, &places);
+            const ps = x.params();
+            for (ps, places[0..ps.len]) |v, p| if (!(p == .gp and p.gp == s2)) s.reg(v, p);
+            const rp: [2]abi.Place = if (x.ret_ty.isVector()) .{ .{ .fp = 0 }, .{ .fp = 0 } } else abi.results(x.ret_ty, if (x.dst2 != ir.no_vreg) x.ret2_ty else null);
+            s.reg(x.dst, rp[0]);
+            if (x.dst2 != ir.no_vreg) s.reg(x.dst2, rp[1]);
+        } else {
+            for (x.args[0..@min(x.args.len, CC.args.len)], 0..) |v, i| s.reg(v, .{ .gp = @intCast(i) });
+            s.reg(x.dst, .{ .gp = 0 });
+        },
+        .landingpad => |x| s.reg(x.dst, .{ .gp = 0 }),
+        .ret => |v| s.reg(v, if (rc.classOf(types[v]) == .fp) .{ .fp = 0 } else .{ .gp = 0 }),
+        .ret2 => |x| {
+            const rp = abi.results(types[x.a], types[x.b]);
+            s.reg(x.a, rp[0]);
+            s.reg(x.b, rp[1]);
+        },
+        else => {},
+    };
+    return h;
+}
+
 pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: Options) !Stats {
     if (!opts.apple and (f0.hasArgAbi() or f0.vector_abi or f0.hasVectorShapes())) return error.UnsupportedType;
     var scratch_bytes: [2048]u8 = undefined;
@@ -1569,6 +1631,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
         }
     }
     @memset(an.needs, false);
+    const hints = try registerHints(A, f, types, cv, pplace);
     // ---- register allocation (one run per class) ----
     const gmask = opts.allocatable & allocatable;
     // Call-free functions keep register parameters where they arrive.
@@ -1593,14 +1656,14 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
         const src: Source(null) = .{ .blocks = blocks, .num_vregs = nv, .fixed = fixed, .an = &an };
         var live = try ra.Live.init(gpa, src);
         defer live.deinit(gpa);
-        const gcfg: ra.Config = .{ .allocatable = gmask, .callee_saved = callee_saved & gmask, .weighted = true };
+        const gcfg: ra.Config = .{ .allocatable = gmask, .callee_saved = callee_saved & gmask, .weighted = true, .hints = hints.gp };
         res = try ra.allocateLive(gpa, src, &live, gcfg, Members{ .types = types, .needs = null });
         errdefer res.deinit(gpa);
         if (std.debug.runtime_safety) std.debug.assert(ra.verifySource(src, gcfg, res));
         if (has_fp) {
             var fmask = opts.fp_allocatable & fp_allocatable;
             if (an.vminmax) fmask &= ~(@as(ra.RegMask, 1) << fs2);
-            const fcfg: ra.Config = .{ .allocatable = fmask, .weighted = true };
+            const fcfg: ra.Config = .{ .allocatable = fmask, .weighted = true, .hints = hints.fp };
             // The walk reported the FP operands of every op. An op that defines an unneeded
             // vreg is emitted as nothing and must not extend the lifetime of its operands:
             // such a function (dead code) gets a walk of its own for the FP class.
@@ -2639,6 +2702,45 @@ test "a64 compiler: a spilled base with an out-of-range offset" {
         try t.expectEqual(want, try run(&f, .{ .allocatable = m }, &.{p}));
         try t.expectEqual(@as(i64, 100), cell);
     }
+}
+
+/// Words of `code` that are `mov xd, xm` between two registers.
+fn registerMoves(code: []const u8) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < code.len) : (i += 4) n += @intFromBool(std.mem.readInt(u32, code[i..][0..4], .little) & 0xFFE0FFE0 == 0xAA0003E0);
+    return n;
+}
+
+test "a64 compiler: values stay in the registers they are passed and returned in" {
+    const Helper = struct {
+        fn twice(x: i64) callconv(.c) i64 {
+            return 2 * x;
+        }
+    };
+    // Copies in and out of a call: the argument is made in x0, the result stays there, and a
+    // result read in the next block does not count as live across its own call.
+    var g = ir.Func.init(t.allocator);
+    defer g.deinit();
+    g.params = 1;
+    const e = try g.addBlock("e");
+    const b = try g.addBlock("b");
+    try g.emit(e, .{ .copy = .{ .dst = 1, .src = 0 } });
+    try g.emit(e, .{ .copy = .{ .dst = 2, .src = 1 } });
+    try g.emit(e, .{ .call = .{ .dst = 3, .addr = @intFromPtr(&Helper.twice), .args = try g.alloc().dupe(ir.VReg, &.{2}) } });
+    try g.emit(e, .{ .copy = .{ .dst = 4, .src = 3 } });
+    try g.emit(e, .{ .br = b });
+    try g.emit(b, .{ .copy = .{ .dst = 5, .src = 4 } });
+    try g.emit(b, .{ .ret = 5 });
+    var cb = CodeBuffer.init(t.allocator);
+    defer cb.deinit();
+    _ = try compile(t.allocator, &g, &cb, .{});
+    try t.expectEqual(@as(usize, 0), registerMoves(cb.code()));
+    // No callee-saved register is saved: stp x29, x30; mov x29, sp; then the call.
+    try t.expect(std.mem.readInt(u32, cb.code()[8..12], .little) & 0xFFC00000 != 0xA9800000);
+    if (!can_run) return;
+    try t.expectEqual(@as(i64, 42), try run(&g, .{}, &.{21}));
+    try t.expectEqual(@as(i64, 42), try run(&g, .{ .allocatable = bit(.x19) }, &.{21}));
 }
 
 test "a64 compiler: stack-passed parameters and call arguments" {
