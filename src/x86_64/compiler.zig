@@ -50,6 +50,7 @@ const ra = @import("../core/regalloc.zig");
 const rc = @import("../core/reg_classes.zig");
 const abi = @import("../core/abi.zig");
 const unwind = @import("../core/unwind.zig");
+const copyprop = @import("../core/copyprop.zig");
 const Stream = @import("compiler_buffer.zig").Buffer;
 const cpu = @import("cpu.zig");
 const CodeBuffer = @import("../core/code_buffer.zig").CodeBuffer;
@@ -520,14 +521,17 @@ fn lowerInto(backing: std.mem.Allocator, f0: *const ir.Func, b: anytype, opts: O
     if (edges) try f0.verify();
     var lowered: ?ir.Func = if (edges) try f0.lowerBlockParams(gpa) else null;
     defer if (lowered) |*g| g.deinit();
-    const f: *const ir.Func = if (lowered) |*g| g else f0;
-    if (edges and f.params > ir.max_args) return error.TooManyParams;
+    const f1: *const ir.Func = if (lowered) |*g| g else f0;
+    if (edges and f1.params > ir.max_args) return error.TooManyParams;
 
     // ---- analysis and register allocation (one run per register class) ----
     var arena = @import("../core/scratch.zig").Arena.init(gpa);
     defer arena.deinit();
     const A = arena.allocator();
-    const types = if (edges) try rc.checkWith(A, f, .{ .vectors = true }) else try rc.verifyCheckWith(A, f, .{ .vectors = true }, ir.max_args);
+    const types = if (edges) try rc.checkWith(A, f1, .{ .vectors = true }) else try rc.verifyCheckWith(A, f1, .{ .vectors = true }, ir.max_args);
+    // (Frame slots keep their address in a register here: `Result.slot_of` is unused.)
+    const fw = try copyprop.propagate(A, gpa, f1, types);
+    const f: *const ir.Func = if (fw.func) |*g| g else f1;
     var clobbers: std.ArrayList(ra.Clobber) = .empty;
     defer clobbers.deinit(gpa);
     const an = try analyze(A, gpa, &clobbers, f, types);

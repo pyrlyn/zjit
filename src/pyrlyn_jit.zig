@@ -61,6 +61,7 @@ pub const aarch64_builder = if (opts.aarch64) @import("aarch64/builder.zig") els
 test {
     _ = @import("core/code_buffer.zig");
     _ = @import("core/regalloc.zig");
+    _ = @import("core/copyprop.zig");
     _ = @import("core/jit_pool.zig");
     _ = @import("core/reg_classes.zig");
     _ = @import("fp_tests.zig");

@@ -38,6 +38,7 @@ const ra = @import("../core/regalloc.zig");
 const rc = @import("../core/reg_classes.zig");
 const abi = @import("../core/abi.zig");
 const unwind = @import("../core/unwind.zig");
+const copyprop = @import("../core/copyprop.zig");
 const CodeBuffer = @import("../core/code_buffer.zig").CodeBuffer;
 const RelocKind = @import("../core/code_buffer.zig").RelocKind;
 const X = a64.X;
@@ -686,16 +687,19 @@ inline fn analyze(o: *const ir.Op, an: *Analysis, ctx: anytype) ra.Error!u8 {
             return m;
         },
         .load => |x| {
-            try U.gp(needs, ctx, x.base);
+            // (A frame slot's address is the stack pointer plus a constant.)
+            const reg = an.fw.slotOf(x.base) == null;
+            if (reg) try U.gp(needs, ctx, x.base);
             try ctx.defAs(x.dst, x.ty != .i64);
             c.set(x.dst, null);
-            return 1;
+            return @intFromBool(reg);
         },
         .store => |x| {
-            try U.gp(needs, ctx, x.base);
-            if (x.ty == .i64 and c.zero(x.src)) return 1;
+            const reg: u8 = @intFromBool(an.fw.slotOf(x.base) == null);
+            if (reg != 0) try U.gp(needs, ctx, x.base);
+            if (x.ty == .i64 and c.zero(x.src)) return reg;
             try U.typed(needs, ctx, x.src, x.ty);
-            return 3;
+            return reg | 2;
         },
         .call => |x| {
             try ctx.call();
@@ -781,6 +785,8 @@ inline fn forUses(o: *const ir.Op, ctx: anytype) void {
 
 const Analysis = struct {
     cs: Consts,
+    /// Copies and addresses the IR carries (`copyprop`): the vregs that hold a slot's address.
+    fw: *const copyprop.Result,
     /// `v` is read from a register somewhere (some use is not folded).
     needs: []bool,
     /// `analyze` mask of every op (function-wide op index): folding in the register
@@ -1317,6 +1323,12 @@ fn Emitter(comptime Asm: type) type {
             try e.addSp(s0, @intCast(off));
             try e.w(enc.ldstImm(true, k, rt, s0, 0));
         }
+        /// Base register and displacement of a load or store through `base` at `disp`: the stack
+        /// pointer for a frame slot's address (`copyprop.Result.slot_of`).
+        inline fn address(e: *const Self, fw: *const copyprop.Result, base: ir.VReg, disp: i32, sbase: u64, slot_offs: []const u32) !struct { u5, i64 } {
+            if (fw.slotOf(base)) |i| return .{ spr, @as(i64, @intCast(sbase + slot_offs[i])) + disp };
+            return .{ try e.get(base, s1, false), disp };
+        }
         /// d = sp + off (`off` < 2^24: two `add` immediates, the high one shifted by 12).
         fn addSp(e: *const Self, d: u5, off: u32) !void {
             const imm12_bits = 12;
@@ -1522,13 +1534,15 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
     if (edges) try f0.verify();
     var lowered: ?ir.Func = if (edges) try f0.lowerBlockParams(gpa) else null;
     defer if (lowered) |*g| g.deinit();
-    const f: *const ir.Func = if (lowered) |*g| g else f0;
-    if (edges and f.params > ir.max_args) return error.TooManyParams;
+    const f1: *const ir.Func = if (lowered) |*g| g else f0;
+    if (edges and f1.params > ir.max_args) return error.TooManyParams;
 
     var arena = @import("../core/scratch.zig").Arena.init(gpa);
     defer arena.deinit();
     const A = arena.allocator();
-    const types = if (edges) try rc.checkWith(A, f, .{ .vectors = true }) else try rc.verifyCheckWith(A, f, .{ .vectors = true }, ir.max_args);
+    const types = if (edges) try rc.checkWith(A, f1, .{ .vectors = true }) else try rc.verifyCheckWith(A, f1, .{ .vectors = true }, ir.max_args);
+    const fw = try copyprop.propagate(A, gpa, f1, types);
+    const f: *const ir.Func = if (fw.func) |*g| g else f1;
     const nv: u32 = @max(f.num_vregs, 1);
     const nb = f.blocks.items.len;
 
@@ -1580,6 +1594,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
         .params = f.params,
         .func = f,
         .arena = A,
+        .fw = &fw,
     };
     @memset(an.cs.gen, 0);
     if (nb != 0) {
@@ -1979,24 +1994,26 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                 },
                 .load => |x| {
                     cs.set(x.dst, null);
-                    const base = try e.get(x.base, s1, false);
+                    const base, const disp = try e.address(&fw, x.base, x.disp, sbase, slot_offs);
                     if (x.ty == .i64) {
                         const d = e.dst(x.dst);
-                        try e.mem(true, enc.memOfWidth(x.width, x.signed), d, base, x.disp);
+                        try e.mem(true, enc.memOfWidth(x.width, x.signed), d, base, disp);
                         try e.put(x.dst, d);
                     } else {
                         const d = e.fdst(x.dst, fs0);
-                        try e.mem(true, vectorMem(f, x.dst, x.ty), d, base, x.disp);
+                        try e.mem(true, vectorMem(f, x.dst, x.ty), d, base, disp);
                         try e.fput(x.dst, d);
                     }
                 },
                 .store => |x| {
                     if (x.ty == .i64) {
                         const src = if (cs.zero(x.src)) zr else try e.get(x.src, s0, true);
-                        try e.mem(false, enc.memOfWidth(x.width, false), src, try e.get(x.base, s1, false), x.disp);
+                        const base, const disp = try e.address(&fw, x.base, x.disp, sbase, slot_offs);
+                        try e.mem(false, enc.memOfWidth(x.width, false), src, base, disp);
                     } else {
                         const src = try e.fget(x.src, fs0);
-                        try e.mem(false, vectorMem(f, x.src, x.ty), src, try e.get(x.base, s1, false), x.disp);
+                        const base, const disp = try e.address(&fw, x.base, x.disp, sbase, slot_offs);
+                        try e.mem(false, vectorMem(f, x.src, x.ty), src, base, disp);
                     }
                 },
                 .slot => |x| {
@@ -2675,11 +2692,11 @@ test "a64 compiler: frames past the immediate offset ranges" {
 
 test "a64 compiler: a spilled base with an out-of-range offset" {
     // disp -8 needs `base + disp` in a register; with spills the base is loaded into the
-    // same scratch register the offset used to be built in.
+    // same scratch register the offset used to be built in. (The 8 is an argument: added as a
+    // constant it would move into the displacement, `copyprop`.)
     var f = try ir.parse(t.allocator,
-        \\func g 1
+        \\func g 2
         \\e:
-        \\  v1 = const 8
         \\  v2 = add v0 v1
         \\  v5 = const 100
         \\  v3 = load v2 -8
@@ -2699,7 +2716,7 @@ test "a64 compiler: a spilled base with an out-of-range offset" {
     const want: i64 = 7 + 100 - (p + 8);
     for ([_]ra.RegMask{ allocatable, bit(.x19) }) |m| {
         cell = 7;
-        try t.expectEqual(want, try run(&f, .{ .allocatable = m }, &.{p}));
+        try t.expectEqual(want, try run(&f, .{ .allocatable = m }, &.{ p, 8 }));
         try t.expectEqual(@as(i64, 100), cell);
     }
 }
@@ -2709,6 +2726,18 @@ fn registerMoves(code: []const u8) usize {
     var n: usize = 0;
     var i: usize = 0;
     while (i < code.len) : (i += 4) n += @intFromBool(std.mem.readInt(u32, code[i..][0..4], .little) & 0xFFE0FFE0 == 0xAA0003E0);
+    return n;
+}
+
+/// Words of `code` that are `add xd, sp, #imm` into a register other than x29 (the frame
+/// record) and sp (the epilog): a slot's address made.
+fn slotAddresses(code: []const u8) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < code.len) : (i += 4) {
+        const w = std.mem.readInt(u32, code[i..][0..4], .little);
+        n += @intFromBool(w & 0xFF8003E0 == 0x910003E0 and w & 31 < 29);
+    }
     return n;
 }
 
@@ -2741,6 +2770,82 @@ test "a64 compiler: values stay in the registers they are passed and returned in
     if (!can_run) return;
     try t.expectEqual(@as(i64, 42), try run(&g, .{}, &.{21}));
     try t.expectEqual(@as(i64, 42), try run(&g, .{ .allocatable = bit(.x19) }, &.{21}));
+}
+
+test "a64 compiler: frame slots are addressed from the stack pointer" {
+    // Loads and stores through a slot's address, a copy of it and a constant offset from it
+    // make no address; the address stored as a value is made once.
+    var f = try ir.parse(t.allocator,
+        \\func f 2
+        \\slot 16 8
+        \\slot 8 8
+        \\slot 40000 8
+        \\e:
+        \\  v2 = slot 0
+        \\  store v2 0 v0
+        \\  v3 = const 8
+        \\  v4 = add v2 v3
+        \\  v5 = copy v4
+        \\  store v5 0 v1
+        \\  v6 = slot 1
+        \\  v7 = load v2 8
+        \\  store.i32 v6 4 v7
+        \\  v8 = load.s32 v6 4
+        \\  v9 = load v2 0
+        \\  v10 = add v8 v9
+        \\  v11 = slot 2
+        \\  store v11 39992 v10
+        \\  store v11 0 v11
+        \\  v12 = load v11 0
+        \\  v13 = sub v12 v11
+        \\  v14 = load v11 39992
+        \\  v15 = add v14 v13
+        \\  ret v15
+    );
+    defer f.deinit();
+    var cb = CodeBuffer.init(t.allocator);
+    defer cb.deinit();
+    _ = try compile(t.allocator, &f, &cb, .{});
+    try t.expectEqual(@as(usize, 1), slotAddresses(cb.code()));
+    if (!can_run) return;
+    for ([_]ra.RegMask{ allocatable, bit(.x19) | bit(.x9), bit(.x19) }) |m| {
+        try t.expectEqual(@as(i64, 30), try run(&f, .{ .allocatable = m }, &.{ 10, 20 }));
+        try t.expectEqual(@as(i64, -5), try run(&f, .{ .allocatable = m }, &.{ -3, -2 }));
+    }
+}
+
+test "a64 compiler: a copy read where it was not made reads 0, not its source" {
+    // e -> j skips `v2 = copy v0`, and l reads v3 before its copy on the first turn.
+    var f = try ir.parse(t.allocator,
+        \\func f 1
+        \\e:
+        \\  v9 = const 7
+        \\  v4 = const 0
+        \\  cbr gt v0 v9 a j
+        \\a:
+        \\  v2 = copy v0
+        \\  br j
+        \\j:
+        \\  v5 = add v2 v0
+        \\  br l
+        \\l:
+        \\  v5 = add v5 v3
+        \\  v3 = copy v0
+        \\  v8 = const 1
+        \\  v4 = add v4 v8
+        \\  v6 = const 3
+        \\  cbr lt v4 v6 l d
+        \\d:
+        \\  ret v5
+    );
+    defer f.deinit();
+    if (!can_run) return;
+    for ([_]i64{ 1, 10 }) |n| {
+        const want = try ir.interpret(&f, &.{n}, 1000);
+        for ([_]ra.RegMask{ allocatable, bit(.x19) | bit(.x9), bit(.x19) }) |m| {
+            try t.expectEqual(want, try run(&f, .{ .allocatable = m }, &.{n}));
+        }
+    }
 }
 
 test "a64 compiler: stack-passed parameters and call arguments" {
