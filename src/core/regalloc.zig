@@ -305,7 +305,8 @@ fn liveOutIntervals(gpa: std.mem.Allocator, f: anytype, comptime with_intervals:
     const gen = flat[0 .. nb * nw];
     const kill = flat[nb * nw .. 2 * nb * nw];
     const in_ = flat[2 * nb * nw .. 3 * nb * nw];
-    const out = try gpa.alloc(W, (nb + 1) * nw);
+    // With intervals, the kill sets follow (`buildIntervalsUndef` needs them).
+    const out = try gpa.alloc(W, (nb + 1 + if (with_intervals) nb else 0) * nw);
     errdefer gpa.free(out);
     @memset(out, 0);
     const Collector = struct {
@@ -401,7 +402,8 @@ fn liveOutIntervals(gpa: std.mem.Allocator, f: anytype, comptime with_intervals:
             }
         }
     }
-    if (nb != 0) @memcpy(out[nb * nw ..], in_[0..nw]);
+    if (nb != 0) @memcpy(out[nb * nw ..][0..nw], in_[0..nw]);
+    if (with_intervals) @memcpy(out[(nb + 1) * nw ..], kill);
     return out;
 }
 
@@ -423,17 +425,22 @@ fn buildIntervalsUndef(gpa: std.mem.Allocator, f: anytype, undef: ?*[]VReg, call
         const first = pos;
         pos += @intCast(b.insts.len);
         const last_pos: u32 = if (pos == first) 2 * first else 2 * (pos - 1) + 1;
-        // Live-out of a block: live to its end and, with one interval per vreg and no
-        // holes, conservatively from its start too (covers loops). Both in one pass.
-        for (live_out[bi * nw ..][0..nw], 0..) |w0, wi| {
+        // Live-out of a block: live to its end, and from its start too when the block does not
+        // define it (live through; with one interval per vreg and no holes that covers loops).
+        // A value the block defines starts at that definition, or at an earlier read the walk
+        // already found exposed. Both in one pass.
+        const kill = live_out[(f.blocks.len + 1 + bi) * nw ..][0..nw];
+        for (live_out[bi * nw ..][0..nw], kill, 0..) |w0, k, wi| {
             // Interior blocks of a consecutive live-out run cannot change either
             // endpoint. Visit only its first/last block, preserving lifetime holes.
             const prev = if (bi == 0) 0 else live_out[(bi - 1) * nw + wi];
             const next = if (bi + 1 == f.blocks.len) 0 else live_out[(bi + 1) * nw + wi];
             var w = w0 & ~(prev & next);
             while (w != 0) : (w &= w - 1) {
-                const x = &iv[wi * @bitSizeOf(LiveWord) + @ctz(w)];
-                if (x.start == none or 2 * first < x.start) x.start = 2 * first;
+                const bit = @ctz(w);
+                const x = &iv[wi * @bitSizeOf(LiveWord) + bit];
+                const through = k & (@as(LiveWord, 1) << @intCast(bit)) == 0;
+                if (through and (x.start == none or 2 * first < x.start)) x.start = 2 * first;
                 if (x.end == none or last_pos > x.end) x.end = last_pos;
             }
         }
@@ -1715,6 +1722,28 @@ test "regalloc: a split segment loaded for a call argument and used after it is 
     r.segs = &bad;
     defer r.segs = saved;
     if (r.locs[0] == .stack) try t.expect(!verify(f, .{ .allocatable = 0b11, .callee_saved = 0, .split = true }, r));
+}
+
+test "regalloc: a value defined in a block and live out of it starts at its definition" {
+    // b0: v0 = def; v1 = call(v0); -> b1: use v1. The call's result is live out of b0, which
+    // defines it: it does not cross the call, so a caller-saved register will do. v2, defined
+    // before the loop block b1 and read in it, is live through b1 from its start.
+    const blocks = [_]Block{
+        .{ .insts = &.{ .{ .defs = &.{0} }, .{ .uses = &.{0}, .defs = &.{1}, .is_call = true }, .{ .defs = &.{2} } }, .succs = &.{1} },
+        .{ .insts = &.{ .{ .uses = &.{1} }, .{ .uses = &.{2} } }, .succs = &.{ 1, 2 } },
+        .{ .insts = &.{.{ .uses = &.{2} }} },
+    };
+    const f: Func = .{ .blocks = &blocks, .num_vregs = 3 };
+    const iv = try buildIntervals(t.allocator, f);
+    defer t.allocator.free(iv);
+    try t.expectEqual(@as(u32, 3), iv[1].start);
+    try t.expectEqual(@as(u32, 5), iv[2].start);
+    try t.expectEqual(@as(u32, 10), iv[2].end);
+    const cfg: Config = .{ .allocatable = 0b111, .callee_saved = 0b100 };
+    var r = try allocate(t.allocator, f, cfg);
+    defer r.deinit(t.allocator);
+    try t.expect(verify(f, cfg, r));
+    try t.expectEqual(Loc{ .reg = 0 }, r.locs[1]);
 }
 
 test "regalloc: hints pick the related or the preferred register" {

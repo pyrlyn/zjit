@@ -102,6 +102,12 @@ Builder.
   immediate and spilled-operand memory folding, calls to absolute addresses, only-used callee-saved
   registers in the prolog and epilog. Calling conventions: SysV and Win64 (x86-64), AAPCS64,
   LP64 (RV64).
+- Copy and address propagation before allocation, on x86-64 and AArch64
+  (`src/core/copyprop.zig`): a read of `d`, the only definition of which is `d = copy s`, reads
+  `s` where the copy dominates the read; a load or store through `d = s + constant` goes through
+  `s` with the constant in its displacement; a copy nobody reads then is emitted as nothing. On
+  AArch64 a load or store through a frame slot's address is addressed from the stack pointer,
+  and the address is not made.
 - Execution tests run generated code and compare with the interpreter, including differential
   fuzzing; x86 (32-bit) runs as an x86-linux process and RV64 under qemu-user in CI.
 
@@ -112,14 +118,17 @@ Remaining: see "Remaining, by priority" (float and vector IR on x86 and RV64).
 `src/core/regalloc.zig` (`pyrlyn_jit.regalloc`) is arch-agnostic (register masks) and runs once per
 register class (`src/core/reg_classes.zig`: GP and FP/vector).
 
-- Liveness: bitset dataflow over the CFG; one interval per vreg.
+- Liveness: bitset dataflow over the CFG; one interval per vreg. A value live out of the block
+  that defines it starts at that definition, not at the start of the block.
 - Default: linear scan with furthest-end spilling and spill-slot reuse, callee-saved registers for
   call-crossing values, pre-colored vregs, splitting around calls (`Config.split_at_calls`) and
   of spilled values per block (`Config.split`).
 - Optional: graph coloring (Chaitin-Briggs, optimistic, Briggs coalescing) with
   `Config.algo = .graph`.
 - Opt-in `Config.hints` (preferred registers, two-address operands) and `Config.clobbers`
-  (instructions such as `idiv` that overwrite registers).
+  (instructions such as `idiv` that overwrite registers). The AArch64 Compiler passes hints:
+  parameters, call arguments, call results and returned values prefer the registers of the
+  calling convention, and the result of a copy the register of its source.
 - Opt-in `Config.weighted` (used by the x86-64, AArch64 and RV64 Compilers): spilling by
   occurrence count instead of furthest end, splitting around a call only when cheaper than a
   spill, caller-saved registers taken first.
