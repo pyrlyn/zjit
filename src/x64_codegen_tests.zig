@@ -699,7 +699,9 @@ test "x64 codegen: random differential fuzz (constants, memory, calls, division,
 fn compileBytes(src: []const u8, opts: cx.Options, cb: *CodeBuffer) !cx.Stats {
     var f = try parse(src);
     defer f.deinit();
-    return cx.compile(t.allocator, &f, cb, opts);
+    var o = opts;
+    o.llvm = false; // the tests read the bytes
+    return cx.compile(t.allocator, &f, cb, o);
 }
 
 test "x64 codegen: leaf functions have no frame and compute in place" {

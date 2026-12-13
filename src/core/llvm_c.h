@@ -6,3 +6,5 @@
 #include <llvm-c/TargetMachine.h>
 #include <llvm-c/Transforms/PassBuilder.h>
 #include <llvm-c/Error.h>
+#include <llvm-c/Orc.h>
+#include <llvm-c/LLJIT.h>

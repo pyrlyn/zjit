@@ -25,7 +25,9 @@ const masks = [_]C.Options{
 fn codeOf(f: *const ir.Func, opts: C.Options) ![]u32 {
     var cb = CodeBuffer.init(t.allocator);
     defer cb.deinit();
-    _ = try C.compile(t.allocator, f, &cb, opts);
+    var o = opts;
+    o.llvm = false; // the tests read the words
+    _ = try C.compile(t.allocator, f, &cb, o);
     const c = cb.code();
     const w = try t.allocator.alloc(u32, c.len / 4);
     for (w, 0..) |*x, i| x.* = std.mem.readInt(u32, c[4 * i ..][0..4], .little);
@@ -875,7 +877,7 @@ const Gen = struct {
                 const n = g.r.uintAtMost(usize, 10);
                 const args = try e.alloc().alloc(ir.VReg, n);
                 for (args) |*a| a.* = g.anyInt();
-                try e.emit(b, .{ .call = .{ .dst = g.pick(pool_int), .addr = @intFromPtr(g.helpers.funs[n].mem.ptr), .args = args } });
+                try e.emit(b, .{ .call = .{ .dst = g.pick(pool_int), .addr = g.helpers.funs[n].entry(), .args = args } });
             } else try e.emit(b, .{ .arith = .{ .op = .add, .dst = g.pick(pool_int), .a = g.anyInt(), .b = g.anyInt() } }),
         }
     }

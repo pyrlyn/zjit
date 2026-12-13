@@ -100,6 +100,29 @@ pub const ErrorHandler = struct {
     func: *const fn (ctx: ?*anyopaque, err: anyerror, offset: u32) void,
 };
 
+/// Code produced and owned by a foreign JIT (e.g. LLVM ORC, `core/llvm_orc_jit.zig`) instead of
+/// being emitted into a `CodeBuffer`'s bytes. `entry` stays valid while any reference to `handle`
+/// is alive; `JitRuntime.add` takes its own reference, so the code may outlive the buffer.
+pub const Foreign = struct {
+    entry: *const anyopaque,
+    handle: ?*anyopaque,
+    vtable: *const VTable,
+
+    pub const VTable = struct {
+        /// Adds a reference to `handle`.
+        retain: *const fn (handle: ?*anyopaque) void,
+        /// Drops a reference; the last one frees the foreign code.
+        release: *const fn (handle: ?*anyopaque) void,
+    };
+
+    pub fn retain(f: Foreign) void {
+        f.vtable.retain(f.handle);
+    }
+    pub fn release(f: Foreign) void {
+        f.vtable.release(f.handle);
+    }
+};
+
 pub const CodeBuffer = struct {
     gpa: Allocator,
     data: []u8 = &.{},
@@ -118,6 +141,10 @@ pub const CodeBuffer = struct {
     /// Expected final code size in bytes (0: unknown, see `expect`). Growth then stops near
     /// it instead of at the next 1.5x step.
     size_hint: usize = 0,
+    /// Foreign JIT code standing in for `data` (see `Foreign`). While set, `code()` is empty:
+    /// byte-level consumers (object files, raw export, `JitPool`) do not apply, only
+    /// `JitRuntime.add`. The buffer owns one reference.
+    foreign: ?Foreign = null,
 
     inline fn limit(self: *const CodeBuffer) usize {
         return @min(self.max_size, max_code_size);
@@ -132,6 +159,7 @@ pub const CodeBuffer = struct {
         self.labels.deinit(self.gpa);
         self.fixups.deinit(self.gpa);
         self.relocs.deinit(self.gpa);
+        self.clearForeign();
         self.* = undefined;
     }
 
@@ -143,6 +171,20 @@ pub const CodeBuffer = struct {
         self.labels.clearRetainingCapacity();
         self.fixups.clearRetainingCapacity();
         self.relocs.clearRetainingCapacity();
+        self.clearForeign();
+    }
+
+    /// Makes `f` the code of this buffer, taking over the caller's reference. Drops the bytes
+    /// emitted so far, labels and fixups.
+    pub fn setForeign(self: *CodeBuffer, f: Foreign) void {
+        self.reset();
+        self.foreign = f;
+    }
+
+    /// Drops the buffer's reference to foreign code, if any.
+    pub fn clearForeign(self: *CodeBuffer) void {
+        if (self.foreign) |f| f.release();
+        self.foreign = null;
     }
 
     /// Records a symbol reference at offset `r.at` (the field or word must already be emitted).
@@ -426,6 +468,32 @@ test "labels and rel32 fixup" {
     try cb.bind(l);
     try cb.finalize();
     try std.testing.expectEqualSlices(u8, &.{ 0xE9, 0, 0, 0, 0 }, cb.code());
+}
+
+test "foreign code: reference owned by the buffer, dropped on reset and deinit" {
+    const T = struct {
+        var refs: i32 = 0;
+        fn retain(_: ?*anyopaque) void {
+            refs += 1;
+        }
+        fn release(_: ?*anyopaque) void {
+            refs -= 1;
+        }
+        const vtable: Foreign.VTable = .{ .retain = retain, .release = release };
+    };
+    T.refs = 1;
+    var cb = CodeBuffer.init(std.testing.allocator);
+    try cb.emitBytes(&.{ 0x90, 0xC3 });
+    cb.setForeign(.{ .entry = &T.vtable, .handle = null, .vtable = &T.vtable });
+    try std.testing.expectEqual(@as(usize, 0), cb.code().len);
+    try std.testing.expectEqual(@as(i32, 1), T.refs);
+    cb.reset();
+    try std.testing.expect(cb.foreign == null);
+    try std.testing.expectEqual(@as(i32, 0), T.refs);
+    T.refs = 1;
+    cb.setForeign(.{ .entry = &T.vtable, .handle = null, .vtable = &T.vtable });
+    cb.deinit();
+    try std.testing.expectEqual(@as(i32, 0), T.refs);
 }
 
 test "size hint bounds the capacity" {

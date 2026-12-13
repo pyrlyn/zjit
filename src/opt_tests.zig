@@ -66,7 +66,7 @@ const Native = struct {
         n.fun.release();
     }
     fn addr(n: Native) usize {
-        return @intFromPtr(n.fun.mem.ptr);
+        return n.fun.entry();
     }
 };
 
@@ -1005,7 +1005,7 @@ fn revCheckOpts(src: []const u8, inputs: []const []const i64, comptime optsets: 
             _ = try host_compiler.compile(gpa, f, &cb, o);
             const fun = try JitRuntime.add(&cb);
             defer fun.release();
-            var w = try wrapper(@intFromPtr(fun.mem.ptr), f.params);
+            var w = try wrapper(fun.entry(), f.params);
             defer w.deinit();
             for (inputs) |in| {
                 const want = ir.interpret(&p.ref, in, 1_000_000) catch continue;

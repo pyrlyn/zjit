@@ -4,7 +4,9 @@
 //! Windows: VirtualAlloc RW, copy, VirtualProtect RX (W^X, never RWX).
 const std = @import("std");
 const builtin = @import("builtin");
-const CodeBuffer = @import("code_buffer.zig").CodeBuffer;
+const code_buffer = @import("code_buffer.zig");
+const CodeBuffer = code_buffer.CodeBuffer;
+pub const Foreign = code_buffer.Foreign;
 
 extern "c" fn mmap(addr: ?*anyopaque, len: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) ?*anyopaque;
 extern "c" fn munmap(addr: *anyopaque, len: usize) c_int;
@@ -44,18 +46,32 @@ const needs_icache_flush = switch (builtin.cpu.arch) {
 const use_map_jit = is_darwin and builtin.cpu.arch == .aarch64;
 const MAP_FAILED: usize = std.math.maxInt(usize);
 
-pub const Error = error{ MapFailed, ProtectFailed, OutOfBounds, UnresolvedRelocations };
+/// `ForeignCode`: the buffer holds code of a foreign JIT, not bytes (`add` takes a reference to
+/// it; `addDual` and the byte-level consumers cannot copy it).
+pub const Error = error{ MapFailed, ProtectFailed, OutOfBounds, UnresolvedRelocations, ForeignCode };
 
 pub const Function = struct {
+    /// The mapping this runtime owns; empty for foreign code.
     mem: []align(4096) u8,
     /// Initialized code prefix; the rest is trap-filled. Unknown for manually constructed
     /// handles, which bypass the cache and are unmapped on release.
     code_len: usize = std.math.maxInt(usize),
+    /// Code that lives in a foreign JIT (`CodeBuffer.foreign`); the function holds a reference.
+    foreign: ?Foreign = null,
     pub fn ptr(self: Function, comptime F: type) F {
-        return @ptrCast(@alignCast(self.mem.ptr));
+        return @ptrFromInt(self.entry());
+    }
+    /// Address of the first instruction: `mem.ptr`, or the entry of foreign code.
+    pub fn entry(self: Function) usize {
+        return if (self.foreign) |f| @intFromPtr(f.entry) else @intFromPtr(self.mem.ptr);
+    }
+    /// Bytes of executable memory this function maps itself (0 for foreign code).
+    pub fn mappedBytes(self: Function) usize {
+        return self.mem.len;
     }
     /// Releases ownership. Do not access the function afterward; the mapping may be reused.
     pub fn release(self: Function) void {
+        if (self.foreign) |f| return f.release();
         if (!cacheReleased(self)) unmap(self.mem.ptr, self.mem.len);
     }
 };
@@ -106,6 +122,10 @@ pub fn trimCache() usize {
 /// Copies finalized code into an exclusively owned executable mapping. Released single-page
 /// mappings may be recycled; `Function.release` transfers ownership back to the runtime.
 pub fn add(cb: *const CodeBuffer) Error!Function {
+    if (cb.foreign) |f| {
+        f.retain();
+        return .{ .mem = @as([*]align(4096) u8, @ptrFromInt(4096))[0..0], .code_len = 0, .foreign = f };
+    }
     // Symbol references are resolved by a linker (`object.Module`), never by the JIT.
     if (cb.relocs.items.len != 0) return error.UnresolvedRelocations;
     const code = cb.code();
@@ -279,6 +299,7 @@ pub fn allocDual(min_size: usize) Error!DualFunction {
 
 /// Like `add`, but returns a dual mapping so the code can be patched later via `write`.
 pub fn addDual(cb: *const CodeBuffer) Error!DualFunction {
+    if (cb.foreign != null) return error.ForeignCode;
     if (cb.relocs.items.len != 0) return error.UnresolvedRelocations;
     const code = cb.code();
     const f = try allocDual(code.len);
@@ -315,6 +336,40 @@ test "runtime cache: bound, exclusive ownership, trap tail and trim" {
     // Trimming the idle cache must not release the live mapping.
     try t.expectEqual(@as(u8, 0x37), short.mem[0]);
     try t.expectEqual(@as(usize, 0), trimCache());
+}
+
+test "foreign code: add shares the code, release drops one reference" {
+    const T = struct {
+        var refs: i32 = 0;
+        fn retain(_: ?*anyopaque) void {
+            refs += 1;
+        }
+        fn release(_: ?*anyopaque) void {
+            refs -= 1;
+        }
+        fn forty2() callconv(.c) u32 {
+            return 42;
+        }
+        const vtable: Foreign.VTable = .{ .retain = retain, .release = release };
+    };
+    T.refs = 1;
+    var cb = CodeBuffer.init(std.testing.allocator);
+    cb.setForeign(.{ .entry = @ptrCast(&T.forty2), .handle = null, .vtable = &T.vtable });
+    const f = try add(&cb);
+    try std.testing.expectEqual(@as(i32, 2), T.refs);
+    try std.testing.expectEqual(@intFromPtr(&T.forty2), f.entry());
+    try std.testing.expectEqual(@as(usize, 0), f.mappedBytes());
+    cb.deinit(); // the function outlives the buffer
+    try std.testing.expectEqual(@as(i32, 1), T.refs);
+    try std.testing.expectEqual(@as(u32, 42), f.ptr(*const fn () callconv(.c) u32)());
+    f.release();
+    try std.testing.expectEqual(@as(i32, 0), T.refs);
+
+    var cb2 = CodeBuffer.init(std.testing.allocator);
+    defer cb2.deinit();
+    T.refs = 1;
+    cb2.setForeign(.{ .entry = @ptrCast(&T.forty2), .handle = null, .vtable = &T.vtable });
+    if (dual_mapping_supported) try std.testing.expectError(error.ForeignCode, addDual(&cb2));
 }
 
 test "trap fill byte and dual mapping size limit" {

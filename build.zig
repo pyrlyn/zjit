@@ -5,26 +5,30 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const targets = b.option([]const u8, "targets", "Comma-separated backends to compile in (x86_64,aarch64)") orelse "x86_64,aarch64";
 
-    const opts = b.addOptions();
     const llvm_prefix = b.option([]const u8, "llvm-prefix", "Enable the optional LLVM backend using PREFIX/include and PREFIX/lib (shared libLLVM)");
-    opts.addOption(bool, "llvm", llvm_prefix != null);
+    const codegen_backend = b.option(CodegenBackend, "codegen-backend", "Host IR codegen: native machine code (default) or llvm-orc (ORC LLJIT; needs -Dllvm-prefix)") orelse .native;
+    if (codegen_backend == .llvm_orc and llvm_prefix == null) @panic("-Dcodegen-backend=llvm_orc requires -Dllvm-prefix=PREFIX");
     const want_bc2jit = b.option(bool, "bc2jit", "Include the KXBC Zig/C API and CLI (default: true)") orelse true;
-    opts.addOption(bool, "bc2jit", want_bc2jit);
     const want_x86_64 = std.mem.indexOf(u8, targets, "x86_64") != null;
     const want_aarch64 = std.mem.indexOf(u8, targets, "aarch64") != null;
-    opts.addOption(bool, "x86_64", want_x86_64);
-    opts.addOption(bool, "aarch64", want_aarch64);
     // Validation: on by default in Debug/ReleaseSafe, off in ReleaseFast/ReleaseSmall.
     const safe_default = optimize == .debug or optimize == .safe;
-    opts.addOption(bool, "validate", b.option(bool, "validate", "Validate operands before emission (default: on in Debug/ReleaseSafe)") orelse safe_default);
-    // Hooks stay available in every mode (Ivan: not disabled in release); -Dhooks=false opts out.
-    opts.addOption(bool, "hooks", b.option(bool, "hooks", "Default Assembler supports runtime emission hooks (default: on in all modes)") orelse true);
-    // Benchmark only: attach a comptime CountingHooks instead of the default CallbackHooks.
-    opts.addOption(bool, "asmjit_tests", b.option(bool, "asmjit-tests", "test: include AsmJit's ported assembler tests (src/asmjit_x64_tests.zig, src/asmjit_x86_tests.zig, src/asmjit_a64_tests.zig)") orelse false);
-    // x86-64: restrict instruction forms to these CPU features at compile time (empty: all).
-    opts.addOption([]const u8, "x86_features", b.option([]const u8, "x86-features", "x86-64: comma-separated CPU features (isa.Feature, e.g. sse4_2,avx2,avx512_f); forms needing others are removed and calling them is a compile error") orelse "");
-    opts.addOption(bool, "gp_fuzz", b.option(bool, "gp-fuzz", "test: include src/gp_fuzz.zig (written by scripts/fuzz_gp.py)") orelse false);
-    opts.addOption(bool, "bench_counting", b.option(bool, "bench-counting", "bench: use comptime CountingHooks (implies validate setting as given)") orelse false);
+    const cfg: Config = .{
+        .llvm = llvm_prefix != null,
+        .bc2jit = want_bc2jit,
+        .x86_64 = want_x86_64,
+        .aarch64 = want_aarch64,
+        .validate = b.option(bool, "validate", "Validate operands before emission (default: on in Debug/ReleaseSafe)") orelse safe_default,
+        // Hooks stay available in every mode (Ivan: not disabled in release); -Dhooks=false opts out.
+        .hooks = b.option(bool, "hooks", "Default Assembler supports runtime emission hooks (default: on in all modes)") orelse true,
+        // Benchmark only: attach a comptime CountingHooks instead of the default CallbackHooks.
+        .asmjit_tests = b.option(bool, "asmjit-tests", "test: include AsmJit's ported assembler tests (src/asmjit_x64_tests.zig, src/asmjit_x86_tests.zig, src/asmjit_a64_tests.zig)") orelse false,
+        // x86-64: restrict instruction forms to these CPU features at compile time (empty: all).
+        .x86_features = b.option([]const u8, "x86-features", "x86-64: comma-separated CPU features (isa.Feature, e.g. sse4_2,avx2,avx512_f); forms needing others are removed and calling them is a compile error") orelse "",
+        .gp_fuzz = b.option(bool, "gp-fuzz", "test: include src/gp_fuzz.zig (written by scripts/fuzz_gp.py)") orelse false,
+        .bench_counting = b.option(bool, "bench-counting", "bench: use comptime CountingHooks (implies validate setting as given)") orelse false,
+    };
+    const opts = cfg.options(b, codegen_backend);
 
     const pyrlyn_jit = b.addModule("pyrlyn_jit", .{
         .root_source_file = b.path("src/pyrlyn_jit.zig"),
@@ -33,19 +37,16 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     pyrlyn_jit.addOptions("pyrlyn_jit_options", opts);
-    if (llvm_prefix) |prefix| {
+    const llvm_c: ?*std.Build.Module = if (llvm_prefix) |prefix| blk: {
         const bindings = b.addTranslateC(.{
             .root_source_file = b.path("src/core/llvm_c.h"),
             .target = target,
             .optimize = optimize,
         });
         bindings.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "include" }) });
-        pyrlyn_jit.addImport("llvm_c", bindings.createModule());
-        const lib: std.Build.LazyPath = .{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) };
-        pyrlyn_jit.addLibraryPath(lib);
-        pyrlyn_jit.addRPath(lib);
-        pyrlyn_jit.linkSystemLibrary("LLVM", .{ .use_pkg_config = .no });
-    }
+        break :blk bindings.createModule();
+    } else null;
+    if (llvm_c) |bindings| wireLlvm(b, pyrlyn_jit, bindings, llvm_prefix.?);
 
     const bc2jit = b.addModule("bc2jit", .{
         .root_source_file = b.path("bc2jit/lib.zig"),
@@ -148,6 +149,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     x86_32_mod.addOptions("pyrlyn_jit_options", opts);
+    if (codegen_backend == .llvm_orc) wireLlvm(b, x86_32_mod, llvm_c.?, llvm_prefix.?);
     b.step("test-x86-32", "Run the x86 (32-bit) Compiler execution tests as an x86-linux process").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = x86_32_mod })).step);
 
     // RISC-V 64 execution tests (riscv64-linux-musl, static so qemu-user needs no sysroot; run with `-fqemu` and qemu-riscv64 on PATH).
@@ -197,6 +199,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     capi_tests.addOptions("pyrlyn_jit_options", opts);
+    if (codegen_backend == .llvm_orc) wireLlvm(b, capi_tests, llvm_c.?, llvm_prefix.?);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = capi_tests })).step);
     // Plain object for foreign toolchains: Apple ld rejects Zig's archive members that are not
     // 8-byte aligned ("64-bit mach-o not 8-byte aligned"), so external linkers get the .o.
@@ -217,6 +220,7 @@ pub fn build(b: *std.Build) void {
         .stack_check = false,
     });
     obj_jit.addOptions("pyrlyn_jit_options", opts);
+    if (codegen_backend == .llvm_orc) wireLlvm(b, obj_jit, llvm_c.?, llvm_prefix.?);
     const obj_bc2jit = b.createModule(.{
         .root_source_file = b.path("bc2jit/lib.zig"),
         .target = target,
@@ -414,6 +418,7 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         });
         jit_fast.addOptions("pyrlyn_jit_options", opts);
+        if (codegen_backend == .llvm_orc) wireLlvm(b, jit_fast, llvm_c.?, llvm_prefix.?);
         const bt = b.addTest(.{ .root_module = b.createModule(.{
             .root_source_file = b.path("bench/bench_test.zig"),
             .target = target,
@@ -482,6 +487,35 @@ pub fn build(b: *std.Build) void {
         b.step("bench-exec", "Measure execution speed of generated code vs native Zig (host IR Compiler, optimizer variants)").dependOn(&eb_run.step);
     }
 
+    // ---- LLVM ORC host codegen (src/core/llvm_host_compile.zig) -------------------------------
+    // Always built with the llvm-orc backend, whatever -Dcodegen-backend says: its own module
+    // instance and options, so one `zig build` can run native tests and these side by side.
+    {
+        const orc_step = b.step("test-llvm-orc", "Run the LLVM ORC host codegen tests (needs -Dllvm-prefix=PREFIX)");
+        if (llvm_prefix) |prefix| {
+            const orc_jit = b.createModule(.{
+                .root_source_file = b.path("src/pyrlyn_jit.zig"),
+                .target = target,
+                .optimize = optimize,
+                .link_libc = true,
+            });
+            orc_jit.addOptions("pyrlyn_jit_options", cfg.options(b, .llvm_orc));
+            wireLlvm(b, orc_jit, llvm_c.?, prefix);
+            const orc_tests = b.addTest(.{ .root_module = b.createModule(.{
+                .root_source_file = b.path("src/llvm_orc_tests.zig"),
+                .target = target,
+                .optimize = optimize,
+                .link_libc = true,
+                .imports = &.{.{ .name = "pyrlyn_jit", .module = orc_jit }},
+            }), .filters = test_filters });
+            const run_orc = b.addRunArtifact(orc_tests);
+            run_orc.skip_foreign_checks = true;
+            orc_step.dependOn(&run_orc.step);
+        } else {
+            orc_step.dependOn(&b.addFail("test-llvm-orc needs -Dllvm-prefix=PREFIX (LLVM with the ORC C API: headers in PREFIX/include, shared libLLVM in PREFIX/lib)").step);
+        }
+    }
+
     // zig fmt: our sources only. AsmJit-derived and other generated files are excluded so they
     // stay byte-identical to their generators (see CONTRIBUTING.md).
     const fmt_paths: []const std.Build.LazyPath = &.{ b.path("build.zig"), b.path("src"), b.path("examples"), b.path("bench"), b.path("bc2jit") };
@@ -516,4 +550,46 @@ fn addLlvmPaths(b: *std.Build, module: *std.Build.Module, prefix: ?[]const u8) v
         module.addLibraryPath(lib);
         module.addRPath(lib);
     }
+}
+
+const CodegenBackend = enum { native, llvm_orc };
+
+/// Values of the `pyrlyn_jit_options` module, so that it can be built twice (the llvm-orc test
+/// step differs from the rest of the build only in `llvm` and `codegen_backend`).
+const Config = struct {
+    llvm: bool,
+    bc2jit: bool,
+    x86_64: bool,
+    aarch64: bool,
+    validate: bool,
+    hooks: bool,
+    asmjit_tests: bool,
+    x86_features: []const u8,
+    gp_fuzz: bool,
+    bench_counting: bool,
+
+    fn options(c: Config, b: *std.Build, backend: CodegenBackend) *std.Build.Step.Options {
+        const o = b.addOptions();
+        o.addOption(bool, "llvm", c.llvm or backend == .llvm_orc);
+        o.addOption(CodegenBackend, "codegen_backend", backend);
+        o.addOption(bool, "bc2jit", c.bc2jit);
+        o.addOption(bool, "x86_64", c.x86_64);
+        o.addOption(bool, "aarch64", c.aarch64);
+        o.addOption(bool, "validate", c.validate);
+        o.addOption(bool, "hooks", c.hooks);
+        o.addOption(bool, "asmjit_tests", c.asmjit_tests);
+        o.addOption([]const u8, "x86_features", c.x86_features);
+        o.addOption(bool, "gp_fuzz", c.gp_fuzz);
+        o.addOption(bool, "bench_counting", c.bench_counting);
+        return o;
+    }
+};
+
+/// Imports the translated LLVM C API as `llvm_c` and links the shared libLLVM of `prefix`.
+fn wireLlvm(b: *std.Build, module: *std.Build.Module, bindings: *std.Build.Module, prefix: []const u8) void {
+    module.addImport("llvm_c", bindings);
+    const lib: std.Build.LazyPath = .{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) };
+    module.addLibraryPath(lib);
+    module.addRPath(lib);
+    module.linkSystemLibrary("LLVM", .{ .use_pkg_config = .no });
 }
