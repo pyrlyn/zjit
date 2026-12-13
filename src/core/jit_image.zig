@@ -55,19 +55,22 @@ extern "kernel32" fn GetCurrentProcess() callconv(.winapi) *anyopaque;
 
 pub const Error = rt.Error;
 
-/// Both parts start at a multiple of this (16 KiB: Apple arm64 pages, four x86 pages).
-pub const page = 16384;
+/// Both parts start at a multiple of this (16 KiB: Apple arm64 pages, four x86 pages; more
+/// where the target's pages may be larger, so `endWrite` protects whole pages).
+pub const page: usize = @max(16384, std.heap.page_size_max);
+/// What `mmap` and `VirtualAlloc` promise: the smallest page of the target.
+const map_align = std.heap.page_size_min;
 
 pub const Image = struct {
     /// The code part, then the data part, contiguous.
-    mem: []align(page) u8,
+    mem: []align(map_align) u8,
     code_len: usize,
 
-    pub fn code(self: Image) []align(page) u8 {
+    pub fn code(self: Image) []align(map_align) u8 {
         return self.mem[0..self.code_len];
     }
 
-    pub fn data(self: Image) []align(page) u8 {
+    pub fn data(self: Image) []align(map_align) u8 {
         return @alignCast(self.mem[self.code_len..]);
     }
 
@@ -122,7 +125,7 @@ pub fn allocImage(code_len: usize, data_len: usize) Error!Image {
         if (@intFromPtr(ptr) == MAP_FAILED) return error.MapFailed;
         break :blk ptr;
     };
-    const mem = @as([*]align(page) u8, @ptrCast(@alignCast(p)))[0..size];
+    const mem = @as([*]align(map_align) u8, @ptrCast(@alignCast(p)))[0..size];
     const image: Image = .{ .mem = mem, .code_len = code_size };
     errdefer image.release();
     // A `MAP_JIT` page is writable only inside a thread's write window, which would also make the
