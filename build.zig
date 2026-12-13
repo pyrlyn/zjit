@@ -489,6 +489,23 @@ pub fn build(b: *std.Build) void {
         }) });
         const eb_run = b.addRunArtifact(ebt);
         eb_run.has_side_effects = true;
+        // Compile / load / first-call time of the host compiler on integer-subset workloads
+        // (bench/lljit_bench.zig); run it with and without -Dcodegen-backend=llvm_orc.
+        const lbt = b.addExecutable(.{ .name = "lljit_bench", .root_module = b.createModule(.{
+            .root_source_file = b.path("bench/lljit_bench.zig"),
+            .target = target,
+            .optimize = .ReleaseFast,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "pyrlyn_jit", .module = jit_fast },
+            },
+        }) });
+        const lb_run = b.addRunArtifact(lbt);
+        lb_run.has_side_effects = true;
+        b.step("bench-lljit", "Measure compile, load and first-call time of integer-subset functions (native or -Dcodegen-backend=llvm_orc)").dependOn(&lb_run.step);
+        const lb_install = b.addInstallArtifact(lbt, .{});
+        b.step("bench-lljit-build", "Build bench-lljit only (installs zig-out/bin/lljit_bench)").dependOn(&lb_install.step);
+
         b.step("bench-exec", "Measure execution speed of generated code vs native Zig (host IR Compiler, optimizer variants)").dependOn(&eb_run.step);
     }
 
