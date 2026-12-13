@@ -608,6 +608,37 @@ test "opt: profile counts follow blocks through addBlock, reorderBlocks and comp
     try c.check("test");
 }
 
+test "optimize: volatile accesses are left as written" {
+    const t = std.testing;
+    const body =
+        \\e:
+        \\  v1 = load v0 0{0s}
+        \\  v2 = load v0 0{0s}
+        \\  v3 = load v0 8{0s}
+        \\  store v0 16 v1{0s}
+        \\  store v0 16 v2{0s}
+        \\  v4 = add v1 v2
+        \\  ret v4
+        \\
+    ;
+    for ([_]bool{ false, true }) |vol| {
+        var buf: [256]u8 = undefined;
+        const src = try std.fmt.bufPrint(&buf, "func f 1\n" ++ body, .{if (vol) " volatile" else ""});
+        var f = try ir.parse(t.allocator, src);
+        defer f.deinit();
+        const stats = try optimize(t.allocator, &f, .{ .level = .o2, .verify_each = true });
+        if (!vol) {
+            // The same function without `volatile` loses its repeated and dead loads: the test sees the passes.
+            try t.expect(stats.ops_after < stats.ops_before);
+            continue;
+        }
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(t.allocator);
+        try f.print(t.allocator, &out);
+        try t.expectEqualStrings(src, out.items);
+    }
+}
+
 test "optimize: o0 validates, o2 preserves fib" {
     const t = std.testing;
     for ([_]Level{ .o0, .o1, .o2 }) |lv| {
