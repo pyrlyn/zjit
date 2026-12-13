@@ -238,3 +238,47 @@ test "object: absolute calls are refused" {
     defer m.deinit();
     try t.expectError(error.AbsoluteCall, m.addFunc(t.allocator, &f, try m.symbol("f"), .global));
 }
+
+test "object ir: volatile accesses each compile to one memory instruction, in order" {
+    if (!can_run) return error.SkipZigTest;
+    // Two loads of one address, a dead load and two stores to one address: none may be merged or dropped.
+    const src =
+        \\func vol 2
+        \\e:
+        \\  store v0 0 v1 volatile
+        \\  v2 = load v0 0 volatile
+        \\  v3 = load v0 0 volatile
+        \\  v4 = load v0 8 volatile
+        \\  store v0 16 v2 volatile
+        \\  store v0 16 v3 volatile
+        \\  v5 = add v2 v3
+        \\  ret v5
+    ;
+    var f = try ir.parse(t.allocator, src);
+    defer f.deinit();
+    var cb = CodeBuffer.init(t.allocator);
+    defer cb.deinit();
+    const fun = try jit(&f, &cb);
+    defer fun.release();
+    if (builtin.cpu.arch == .aarch64) {
+        var loads: usize = 0;
+        var stores: usize = 0;
+        const code = cb.code();
+        var i: usize = 0;
+        while (i + 4 <= code.len) : (i += 4) {
+            const w = std.mem.readInt(u32, code[i..][0..4], .little);
+            // LDR/STR (64-bit, unsigned immediate offset), the form of a small displacement, not through the
+            // stack or frame pointer (a saved register).
+            const rn = (w >> 5) & 31;
+            if (rn == 29 or rn == 31) continue;
+            if (w & 0xFFC0_0000 == 0xF940_0000) loads += 1;
+            if (w & 0xFFC0_0000 == 0xF900_0000) stores += 1;
+        }
+        try t.expectEqual(@as(usize, 3), loads);
+        try t.expectEqual(@as(usize, 3), stores);
+    }
+    const p = fun.ptr(*const fn (*[3]i64, i64) callconv(.c) i64);
+    var mem = [3]i64{ 0, 5, 0 };
+    try t.expectEqual(@as(i64, 84), p(&mem, 42));
+    try t.expectEqual([3]i64{ 42, 5, 42 }, mem);
+}

@@ -97,6 +97,7 @@ const bytes = try m.write(gpa); // the .o file
 | `v2 = tlsaddr @x` | address of the calling thread's copy of thread-local `x` (`addTls`, or defined elsewhere) |
 | `v4 = load.u8/s8/u16/s16/u32/s32 v1 0` | narrow load, zero- or sign-extended to 64 bits |
 | `store.i8/i16/i32 v1 0 v4` | narrow store of the low bits |
+| `v4 = load.u32 v1 0 volatile` / `store v1 8 v4 volatile` | a volatile access, of any load or store form: it happens exactly once, in program order, as one access of its width; the optimizer leaves a function with one as written (object code) |
 
 - Typed signatures and typed calls (a float argument or result, or one of the call extensions
   above) are placed by `src/core/abi.zig`: GP and FP argument registers counted separately (6
