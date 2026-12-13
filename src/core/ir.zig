@@ -70,6 +70,8 @@
 //! `vD = call @f vA.s8 vB.u16`; vregs remain i64. Empty metadata is the legacy ABI.
 //!   vD = load.<u8|s8|u16|s16|u32|s32> vA <disp>    narrow loads, zero- or sign-extended to i64
 //!   store.<i8|i16|i32> vA <disp> vB                narrow stores (the low bits of vB)
+//!   vD = load[.<type>] vA <disp> volatile          a volatile access (any load or store form): it
+//!   store[.<type>] vA <disp> vB volatile           happens once, in program order, as one access
 const std = @import("std");
 
 pub const Type = enum {
@@ -229,8 +231,10 @@ pub const Op = union(enum) {
     @"const": struct { dst: VReg, imm: i64 },
     copy: struct { dst: VReg, src: VReg },
     arith: struct { op: Arith, dst: VReg, a: VReg, b: VReg },
-    load: struct { dst: VReg, base: VReg, disp: i32, ty: Type = .i64, width: Width = .w64, signed: bool = false },
-    store: struct { base: VReg, disp: i32, src: VReg, ty: Type = .i64, width: Width = .w64 },
+    /// `volatile`: the access happens exactly once, in program order, as one access of its width (see
+    /// `needsObject`).
+    load: struct { dst: VReg, base: VReg, disp: i32, ty: Type = .i64, width: Width = .w64, signed: bool = false, @"volatile": bool = false },
+    store: struct { base: VReg, disp: i32, src: VReg, ty: Type = .i64, width: Width = .w64, @"volatile": bool = false },
     /// Float constant: `bits` holds the f32 (low 32 bits) or f64 bit pattern.
     fconst: struct { dst: VReg, ty: Type, bits: u64 },
     /// Typed arithmetic on f32/f64 or vector values (both operands and the result of `ty`).
@@ -620,8 +624,8 @@ pub const Func = struct {
         for (f.blocks.items) |b| for (b.ops.items) |o| switch (o) {
             .slot, .addr, .landingpad => return true,
             .call => |x| if (x.sym != no_sym or x.ret_ty != .i64 or x.extended() or x.unwind != no_block or x.arg_abi.len != 0) return true,
-            .load => |x| if (x.width != .w64) return true,
-            .store => |x| if (x.width != .w64) return true,
+            // The passes merge, forward, hoist and delete memory accesses; a volatile one must stay as written.
+            inline .load, .store => |x| if (x.width != .w64 or x.@"volatile") return true,
             .ret2 => return true,
             else => {},
         };
@@ -1417,8 +1421,8 @@ pub const Func = struct {
                     .@"const" => |x| try out.print(gpa, "v{d} = const {d}", .{ x.dst, x.imm }),
                     .copy => |x| try out.print(gpa, "v{d} = copy v{d}", .{ x.dst, x.src }),
                     .arith => |x| try out.print(gpa, "v{d} = {s} v{d} v{d}", .{ x.dst, @tagName(x.op), x.a, x.b }),
-                    .load => |x| try out.print(gpa, "v{d} = load{s} v{d} {d}", .{ x.dst, if (x.width == .w64) tySuffix(x.ty) else loadSuffix(x.width, x.signed), x.base, x.disp }),
-                    .store => |x| try out.print(gpa, "store{s} v{d} {d} v{d}", .{ if (x.width == .w64) tySuffix(x.ty) else storeSuffix(x.width), x.base, x.disp, x.src }),
+                    .load => |x| try out.print(gpa, "v{d} = load{s} v{d} {d}{s}", .{ x.dst, if (x.width == .w64) tySuffix(x.ty) else loadSuffix(x.width, x.signed), x.base, x.disp, volatileSuffix(x.@"volatile") }),
+                    .store => |x| try out.print(gpa, "store{s} v{d} {d} v{d}{s}", .{ if (x.width == .w64) tySuffix(x.ty) else storeSuffix(x.width), x.base, x.disp, x.src, volatileSuffix(x.@"volatile") }),
                     .slot => |x| try out.print(gpa, "v{d} = slot {d}", .{ x.dst, x.index }),
                     .addr => |x| {
                         const s = f.symName(x.sym);
@@ -1496,6 +1500,9 @@ fn loadSuffix(w: Width, signed: bool) []const u8 {
         .w32 => if (signed) ".s32" else ".u32",
         .w64 => "",
     };
+}
+fn volatileSuffix(v: bool) []const u8 {
+    return if (v) " volatile" else "";
 }
 fn storeSuffix(w: Width) []const u8 {
     return switch (w) {
@@ -1787,7 +1794,7 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
                 return n.get(tok orelse return error.Syntax) orelse error.UnknownLabel;
             }
         }.get;
-        const op: Op = if (std.mem.eql(u8, first, "br")) blk2: {
+        var op: Op = if (std.mem.eql(u8, first, "br")) blk2: {
             const tg = try label(&names, it.next());
             var args: std.ArrayList(VReg) = .empty;
             while (it.next()) |a| try args.append(f.alloc(), try parseVReg(a));
@@ -1903,6 +1910,13 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             const ar = std.meta.stringToEnum(Arith, mn) orelse return error.Syntax;
             const a = try parseVReg(it.next());
             break :blk2 .{ .arith = .{ .op = ar, .dst = dst, .a = a, .b = try parseVReg(it.next()) } };
+        };
+        if (it.peek()) |tok| if (std.mem.eql(u8, tok, "volatile")) switch (op) {
+            inline .load, .store => |*x| {
+                x.@"volatile" = true;
+                _ = it.next();
+            },
+            else => {},
         };
         if (it.next() != null) return error.Syntax;
         try f.emit(blk, op);
@@ -2811,6 +2825,43 @@ test "ir: landing pads - text, verify, live-in check" {
     }
     try t.expectError(error.UnknownLabel, parse(t.allocator, "func f 1\ne:\n  v1 = call @g v0 unwind nowhere\n  ret v1\n"));
     try t.expectError(error.Syntax, parse(t.allocator, "func f 1\ne:\n  v1 = landingpad.cleanup\n  ret v1\n"));
+}
+
+test "ir: volatile loads and stores - text, object code" {
+    const src =
+        \\func f 1
+        \\e:
+        \\  v1 = load v0 0 volatile
+        \\  v2 = load.u8 v0 1 volatile
+        \\  v3 = load.f64 v0 8 volatile
+        \\  store.i16 v0 2 v2 volatile
+        \\  store.f64 v0 16 v3 volatile
+        \\  store v0 24 v1
+        \\  ret v1
+        \\
+    ;
+    var f = try parse(t.allocator, src);
+    defer f.deinit();
+    try f.verify();
+    // The optimizer leaves object code alone, which is what keeps a volatile access as written.
+    try t.expect(f.needsObject());
+    const ops = f.blocks.items[0].ops.items;
+    try t.expect(ops[0].load.@"volatile" and ops[1].load.@"volatile" and ops[2].load.@"volatile");
+    try t.expect(ops[3].store.@"volatile" and ops[4].store.@"volatile" and !ops[5].store.@"volatile");
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(t.allocator);
+    try f.print(t.allocator, &out);
+    try t.expectEqualStrings(src, out.items);
+    // A plain 64-bit access alone is still JIT code.
+    var g = try parse(t.allocator, "func f 1\ne:\n  v1 = load v0 0\n  store v0 8 v1\n  ret v1\n");
+    defer g.deinit();
+    try t.expect(!g.needsObject());
+    for ([_][]const u8{
+        "func f 1\ne:\n  v1 = load v0 0 nonvolatile\n  ret v1\n",
+        "func f 1\ne:\n  v1 = load v0 0 volatile volatile\n  ret v1\n",
+        "func f 1\ne:\n  v1 = copy v0 volatile\n  ret v1\n",
+        "func f 1\ne:\n  store v0 0 v0 v0\n  ret v0\n",
+    }) |bad| try t.expectError(error.Syntax, parse(t.allocator, bad));
 }
 
 test "ir: tlsaddr - text, verify" {
