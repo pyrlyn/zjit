@@ -117,17 +117,20 @@ pub const VectorShape = enum {
     i64x1,
     i8x16,
     i16x8,
+    i16x4,
+    i32x2,
 
     pub fn bytes(shape: VectorShape) u8 {
         return switch (shape) {
-            .i8x8, .i64x1 => 8,
+            .i8x8, .i64x1, .i16x4, .i32x2 => 8,
             .i8x16, .i16x8 => 16,
         };
     }
     pub fn laneBits(shape: VectorShape) u8 {
         return switch (shape) {
             .i8x8, .i8x16 => 8,
-            .i16x8 => 16,
+            .i16x8, .i16x4 => 16,
+            .i32x2 => 32,
             .i64x1 => 64,
         };
     }

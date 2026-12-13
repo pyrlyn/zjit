@@ -226,3 +226,18 @@ passed with warnings as errors; local Zig/native runtime and object
 link not executed because disk is below 25 GiB guard. Full hosted
 legacy tests, native runtime and real C object linkage required before
 consumer pin. No coverage gain claimed before matched Tokio measurement.
+
+## D shapes of 16- and 32-bit lanes: i16x4 and i32x2
+
+`VectorShape` gains `i16x4` and `i32x2`, the 64-bit NEON types `uint16x4_t` and
+`int32x2_t` / `uint32x2_t`. rustc passes them directly to the Rust ABI
+functions of `core::arch` (zmij, which rust-analyzer formats floats with,
+calls such functions), and Apple ARM64 passes them in a D register as it does
+`i8x8`. They allow everything the other shapes allow: transport, splat
+(`dup v.4h` / `dup v.2s`), bitwise operations, equality (`cmeq v.4h` /
+`cmeq v.2s`) and the sign-bit reduction. The stock Apple assembler gives the
+encoding words that the compiler tests check. Every runtime fixture above
+runs both shapes too, in register and spill modes.
+
+Adding cases to the public `VectorShape` enum breaks a downstream exhaustive
+switch on it. ZRust, its only consumer, has none.
