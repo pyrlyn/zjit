@@ -8,7 +8,7 @@ Dependencies:
   LLVM 23.1.5. The default build does not translate LLVM headers or link LLVM. See
   [bc2jit LLVM backend](../bc2jit/README.md#llvm-backend) for execution and test commands.
 - Optional LLVM ORC host codegen: `-Dcodegen-backend=llvm_orc` (needs `-Dllvm-prefix`, LLVM with
-  the ORC C API; tested with LLVM 20.1) makes the x86-64 and AArch64 `compile()` hand functions
+  the ORC C API; tested with LLVM 20.1 and 23.1.5) makes the x86-64 and AArch64 `compile()` hand functions
   of the integer subset (`ir.Func.isIntOnly`: i64 arithmetic, 64-bit loads/stores, calls of
   absolute addresses, branches, block parameters) to an ORC `LLJIT` (`default<O2>`), when the
   target is the host. Everything else, and `Options.llvm = false`, stays native. The

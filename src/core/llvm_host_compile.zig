@@ -46,9 +46,11 @@ pub fn tryCompile(gpa: std.mem.Allocator, f: *const ir.Func, cb: *CodeBuffer, ho
     diagnostic.len = 0;
 
     const g = try orc.get(&diagnostic);
-    const tsc = c.LLVMOrcCreateNewThreadSafeContext();
+    // LLVM 21+ dropped LLVMOrcThreadSafeContextGetContext: create the LLVMContext first and hand
+    // it to a new ThreadSafeContext, which takes ownership of it.
+    const ctx = c.LLVMContextCreate();
+    const tsc = c.LLVMOrcCreateNewThreadSafeContextFromLLVMContext(ctx);
     defer c.LLVMOrcDisposeThreadSafeContext(tsc); // a module added to the JIT keeps its own reference
-    const ctx = c.LLVMOrcThreadSafeContextGetContext(tsc);
 
     var name_buf: [40]u8 = undefined;
     const name = orc.uniqueName(&name_buf);
