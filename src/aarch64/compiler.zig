@@ -40,6 +40,7 @@ const abi = @import("../core/abi.zig");
 const unwind = @import("../core/unwind.zig");
 const copyprop = @import("../core/copyprop.zig");
 const CodeBuffer = @import("../core/code_buffer.zig").CodeBuffer;
+const llvm_host = @import("../core/llvm_host_compile.zig");
 const RelocKind = @import("../core/code_buffer.zig").RelocKind;
 const X = a64.X;
 const CC = a64.CallConv;
@@ -84,6 +85,11 @@ pub const Options = struct {
     /// Saves callee-saved registers as whole pairs (x20, x19), (x22, x21), ... right below
     /// the frame record: the layout of the Mach-O compact unwind encoding.
     canonical_pairs: bool = false,
+    /// In a `-Dcodegen-backend=llvm_orc` build on an AArch64 host: compile functions of the
+    /// integer subset with LLVM ORC (`core/llvm_host_compile.zig`) instead of emitting machine
+    /// code. `cb` then holds foreign code, not bytes. False forces the native compiler; so do
+    /// unwind info and a restricted register set, which only the native compiler honours.
+    llvm: bool = true,
 };
 
 pub const Stats = struct { spills: u32 = 0, slots: u32 = 0 };
@@ -2415,6 +2421,11 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
 
 /// IR -> bytes in `cb` (finalized), with validation on.
 pub fn compile(gpa: std.mem.Allocator, f: *const ir.Func, cb: *CodeBuffer, opts: Options) !Stats {
+    if (comptime llvm_host.enabled) {
+        if (opts.llvm and opts.unwind == null and opts.allocatable == allocatable and opts.fp_allocatable == fp_allocatable) {
+            if (try llvm_host.tryCompile(gpa, f, cb, .aarch64)) return .{};
+        }
+    }
     const st = try lower(gpa, f, a64.AssemblerT(.{ .validate = true }).init(cb), opts);
     try cb.finalize();
     return st;
@@ -2471,7 +2482,7 @@ test "a64 compiler: fib compiles (byte-level, any host)" {
     defer f.deinit();
     var cb = CodeBuffer.init(t.allocator);
     defer cb.deinit();
-    const st = try compile(t.allocator, &f, &cb, .{});
+    const st = try compile(t.allocator, &f, &cb, .{ .llvm = false });
     try t.expectEqual(@as(u32, 0), st.spills);
     const c = cb.code();
     try t.expectEqual(@as(usize, 0), c.len % 4);
@@ -2763,7 +2774,7 @@ test "a64 compiler: values stay in the registers they are passed and returned in
     try g.emit(b, .{ .ret = 5 });
     var cb = CodeBuffer.init(t.allocator);
     defer cb.deinit();
-    _ = try compile(t.allocator, &g, &cb, .{});
+    _ = try compile(t.allocator, &g, &cb, .{ .llvm = false });
     try t.expectEqual(@as(usize, 0), registerMoves(cb.code()));
     // No callee-saved register is saved: stp x29, x30; mov x29, sp; then the call.
     try t.expect(std.mem.readInt(u32, cb.code()[8..12], .little) & 0xFFC00000 != 0xA9800000);
@@ -2805,7 +2816,7 @@ test "a64 compiler: frame slots are addressed from the stack pointer" {
     defer f.deinit();
     var cb = CodeBuffer.init(t.allocator);
     defer cb.deinit();
-    _ = try compile(t.allocator, &f, &cb, .{});
+    _ = try compile(t.allocator, &f, &cb, .{ .llvm = false });
     try t.expectEqual(@as(usize, 1), slotAddresses(cb.code()));
     if (!can_run) return;
     for ([_]ra.RegMask{ allocatable, bit(.x19) | bit(.x9), bit(.x19) }) |m| {
@@ -2963,14 +2974,14 @@ test "a64 compiler: bra/cbra without block parameters compile like br/cbr" {
     defer f.deinit();
     var plain = CodeBuffer.init(gpa);
     defer plain.deinit();
-    _ = try compile(gpa, &f, &plain, .{});
+    _ = try compile(gpa, &f, &plain, .{ .llvm = false });
     const c = f.blocks.items[0].ops.items[1].cbr;
     f.blocks.items[0].ops.items[1] = .{ .cbra = .{ .cond = c.cond, .a = c.a, .b = c.b, .then = c.then, .@"else" = c.@"else", .then_args = &.{}, .else_args = &.{} } };
     f.blocks.items[1].ops.items[1] = .{ .bra = .{ .target = 2, .args = &.{} } };
     try std.testing.expect(!f.hasBlockParams() and f.hasBlockEdges());
     var edges = CodeBuffer.init(gpa);
     defer edges.deinit();
-    _ = try compile(gpa, &f, &edges, .{});
+    _ = try compile(gpa, &f, &edges, .{ .llvm = false });
     try std.testing.expectEqualSlices(u8, plain.code(), edges.code());
 }
 

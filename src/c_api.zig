@@ -522,7 +522,7 @@ export fn pjit_jit_add(b: ?*const Buffer, out: ?*?*Func) c_int {
 
 export fn pjit_func_ptr(f: ?*const Func) ?*const anyopaque {
     const p = f orelse return null;
-    return p.f.mem.ptr;
+    return @ptrFromInt(p.f.entry());
 }
 
 export fn pjit_func_free(f: ?*Func) void {

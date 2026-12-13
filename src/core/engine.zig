@@ -428,8 +428,8 @@ pub const Engine = struct {
         e.code.appendAssumeCapacity(c);
         e.st.compiles += 1;
         e.st.code_bytes += cb.code().len;
-        e.st.mapped_bytes += c.mem.len;
-        return @intFromPtr(c.mem.ptr);
+        e.st.mapped_bytes += c.mappedBytes();
+        return c.entry();
     }
 
     /// `opt.Resolver.lookup`: engine trampolines resolve to the callee's engine IR (called

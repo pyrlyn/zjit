@@ -161,6 +161,7 @@ pub const Pool = struct {
     /// Copies finalized code into the pool and returns its executable address.
     pub fn add(p: *Pool, cb: *const CodeBuffer) Error!Function {
         if (cb.relocs.items.len != 0) return error.UnresolvedRelocations;
+        if (cb.foreign != null) return error.ForeignCode;
         return p.addBytes(cb.code());
     }
 

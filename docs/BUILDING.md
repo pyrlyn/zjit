@@ -7,6 +7,19 @@ Dependencies:
   shared `libLLVM` in `PREFIX/lib` (including MCJIT, Interpreter and PassBuilder). Tested with
   LLVM 23.1.5. The default build does not translate LLVM headers or link LLVM. See
   [bc2jit LLVM backend](../bc2jit/README.md#llvm-backend) for execution and test commands.
+- Optional LLVM ORC host codegen: `-Dcodegen-backend=llvm_orc` (needs `-Dllvm-prefix`, LLVM with
+  the ORC C API; tested with LLVM 20.1) makes the x86-64 and AArch64 `compile()` hand functions
+  of the integer subset (`ir.Func.isIntOnly`: i64 arithmetic, 64-bit loads/stores, calls of
+  absolute addresses, branches, block parameters) to an ORC `LLJIT` (`default<O2>`), when the
+  target is the host. Everything else, and `Options.llvm = false`, stays native. The
+  `CodeBuffer` then holds foreign code (`cb.foreign`, no bytes: `code()` is empty), which
+  `JitRuntime.add` turns into a `Function` that keeps it alive (`Function.entry()` is the
+  address; `mem` is empty). Object files (`unwind`), `JitRuntime.addDual` and `JitPool` do not
+  take foreign code (`error.ForeignCode`). Division by zero and `minInt / -1` trap. Adding and
+  materializing modules is serialized (concurrent lookups were unsafe in LLVM 20's LLJIT).
+  `zig build test-llvm-orc -Dllvm-prefix=PREFIX` runs the tests (`src/llvm_orc_tests.zig`) with the
+  backend on, whatever `-Dcodegen-backend` says. Sources: `src/core/llvm_host_compile.zig`
+  (dispatch), `llvm_ir_emit.zig` (IR to LLVM IR), `llvm_orc_jit.zig` (LLJIT, resource trackers).
 - Optional, only for the AsmJit benchmark and regenerating encoding tests: `clang` (Xcode
   command line tools), `objdump`, CMake + Ninja, Python 3, and an AsmJit checkout at `../asmjit-loc`.
 
