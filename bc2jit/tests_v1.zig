@@ -308,7 +308,8 @@ test "v1: every target lowers through the IR compilers (bytes)" {
     inline for (std.meta.tags(Target)) |tg| if (tg.isBuilt()) {
         var cb = jit.CodeBuffer.init(t.allocator);
         defer cb.deinit();
-        try lower_ir.lowerIr(t.allocator, tg, f, &cb);
+        // Checks emitted bytes, so it asks for them (native compilers) in every build.
+        try lower_ir.lowerIrNative(t.allocator, tg, f, &cb);
         try t.expect(cb.code().len > 16);
     };
 }

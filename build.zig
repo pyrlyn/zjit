@@ -357,6 +357,11 @@ pub fn build(b: *std.Build) void {
         cxx.addPrefixedDirectoryArg("-I", b.path("include"));
         cxx.addFileArg(b.path("examples/cpp/main.cpp"));
         cxx.addFileArg(lib_obj.getEmittedBin());
+        // The llvm-orc backend in the object calls the LLVM C API: link the shared libLLVM.
+        if (codegen_backend == .llvm_orc) {
+            const lib = b.pathJoin(&.{ llvm_prefix.?, "lib" });
+            cxx.addArgs(&.{ b.fmt("-L{s}", .{lib}), "-lLLVM", b.fmt("-Wl,-rpath,{s}", .{lib}) });
+        }
         cxx.addArg("-o");
         const cpp_exe = cxx.addOutputFileArg("example_cpp");
         const run_cpp = std.Build.Step.Run.create(b, "run example_cpp");

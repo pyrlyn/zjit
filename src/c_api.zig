@@ -473,10 +473,15 @@ export fn pjit_ir_compile_opt(b: ?*Buffer, src: ?[*]const u8, len: usize, arch: 
         };
         _ = opt.optimize(gpa, &f, .{ .level = lvl, .vector = vector, .verify_each = false }) catch |e| return status(e);
     }
+    // An explicit arch asks for machine code bytes of that target (`pjit_buffer_code`, object
+    // export, pools), which only the native compilers produce. `PJIT_ARCH_HOST` asks for code to
+    // run in this process: a `-Dcodegen-backend=llvm_orc` build may then compile it with LLVM ORC,
+    // and the buffer holds foreign code that only `pjit_jit_add` takes.
+    const llvm = a0 == .host;
     switch (a) {
         .host => unreachable,
-        .x86_64 => _ = x64c.compile(gpa, &f, &p.cb, .{}) catch |e| return status(e),
-        .aarch64 => _ = a64c.compile(gpa, &f, &p.cb, .{}) catch |e| return status(e),
+        .x86_64 => _ = x64c.compile(gpa, &f, &p.cb, .{ .llvm = llvm }) catch |e| return status(e),
+        .aarch64 => _ = a64c.compile(gpa, &f, &p.cb, .{ .llvm = llvm }) catch |e| return status(e),
         .x86 => _ = x86c.compile(gpa, &f, &p.cb, .{}) catch |e| return status(e),
         .riscv64 => _ = rvc.compile(gpa, &f, &p.cb, .{}) catch |e| return status(e),
     }
