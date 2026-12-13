@@ -21,6 +21,8 @@
 //! DWARF 4 line tables (`addFunc` of functions with `ir.Loc`s): one compile unit per object in
 //! `.debug_info` / `.debug_abbrev` (`__DWARF,__debug_*` on Mach-O) with `.debug_line` (one
 //! sequence per function) and `.debug_ranges` (the functions' address ranges).
+//! Initializers (`addData` into `.init_array`): ELF `.init_array` (`SHT_INIT_ARRAY`), Mach-O
+//! `__DATA,__mod_init_func` (`S_MOD_INIT_FUNC_POINTERS`), written only when they have contents.
 const std = @import("std");
 const opts = @import("pyrlyn_jit_options");
 const ir = @import("ir.zig");
@@ -75,6 +77,9 @@ pub const SectionKind = enum(u8) {
     tdata,
     /// Mach-O TLV descriptors (`__DATA,__thread_vars`), the symbols of thread-local variables.
     tvars,
+    /// Pointers to functions the loader calls before `main` (`addData`: 8-byte entries, each with an address
+    /// relocation): ELF `.init_array`, Mach-O `__DATA,__mod_init_func`. Linkers keep these sections whole.
+    init_array,
 };
 const num_sections: u32 = @typeInfo(SectionKind).@"enum".field_names.len;
 /// The sections every object has (the others only with contents).
@@ -799,6 +804,7 @@ const elf = struct {
     const sht_strtab = 3;
     const sht_rela = 4;
     const sht_nobits = 8;
+    const sht_init_array = 14;
     const shf_write = 0x1;
     const shf_alloc = 0x2;
     const shf_execinstr = 0x4;
@@ -832,7 +838,7 @@ const elf = struct {
     const r_aarch64_call26 = 283;
     const r_aarch64_adr_got_page = 311;
     const r_aarch64_ld64_got_lo12_nc = 312;
-    const names = [num_sections][]const u8{ ".text", ".rodata", ".data.rel.ro", ".data", ".bss", ".gcc_except_table", ".eh_frame", "", ".debug_abbrev", ".debug_info", ".debug_line", ".debug_ranges", ".tdata", "" };
+    const names = [num_sections][]const u8{ ".text", ".rodata", ".data.rel.ro", ".data", ".bss", ".gcc_except_table", ".eh_frame", "", ".debug_abbrev", ".debug_info", ".debug_line", ".debug_ranges", ".tdata", "", ".init_array" };
 
     fn relType(k: RelocKind, arch: Arch) u32 {
         return switch (k) {
@@ -860,7 +866,7 @@ const elf = struct {
         return switch (k) {
             .text => shf_alloc | shf_execinstr,
             .rodata, .except_table, .eh_frame, .compact_unwind => shf_alloc,
-            .relro, .data, .bss, .tvars => shf_alloc | shf_write,
+            .relro, .data, .bss, .tvars, .init_array => shf_alloc | shf_write,
             .tdata => shf_alloc | shf_write | shf_tls,
             .debug_abbrev, .debug_info, .debug_line, .debug_ranges => 0,
         };
@@ -868,6 +874,7 @@ const elf = struct {
     fn sectionType(k: SectionKind, arch: Arch) u32 {
         return switch (k) {
             .bss => sht_nobits,
+            .init_array => sht_init_array,
             .eh_frame => if (arch == .x86_64) sht_x86_64_unwind else sht_progbits,
             else => sht_progbits,
         };
@@ -1050,6 +1057,7 @@ const macho = struct {
     const s_attr_debug = 0x02000000;
     const s_thread_local_regular = 0x11;
     const s_thread_local_variables = 0x13;
+    const s_mod_init_func_pointers = 0x9;
     const s_attr_pure_instructions = 0x80000000;
     const s_attr_some_instructions = 0x400;
     const n_ext = 0x1;
@@ -1089,12 +1097,14 @@ const macho = struct {
         .{ "__debug_ranges", "__DWARF" },
         .{ "__thread_data", "__DATA" },
         .{ "__thread_vars", "__DATA" },
+        .{ "__mod_init_func", "__DATA" },
     };
     fn flags(k: SectionKind) u32 {
         return switch (k) {
             .bss => s_zerofill,
             .tdata => s_thread_local_regular,
             .tvars => s_thread_local_variables,
+            .init_array => s_mod_init_func_pointers,
             .text => s_regular | s_attr_pure_instructions | s_attr_some_instructions,
             // Read by the linker (into `__unwind_info`), not loaded.
             .compact_unwind, .debug_abbrev, .debug_info, .debug_line, .debug_ranges => s_regular | s_attr_debug,
@@ -1631,6 +1641,46 @@ test "object: thread-local variables and their access sequences" {
     defer m.deinit();
     const s = try m.symbol("x");
     try t.expectError(error.UnsupportedRelocation, m.addCode(s, .global, &.{ 0, 0, 0, 0 }, &.{.{ .at = 0, .kind = .a64_tlvp_page21, .sym = 0 }}, &.{s}));
+}
+
+test "object: initializers in .init_array and __mod_init_func" {
+    const src =
+        \\func init 0
+        \\e:
+        \\  v0 = const 0
+        \\  ret v0
+        \\
+    ;
+    for ([_]Format{ .elf, .macho }) |format| for (func_arches) |arch| {
+        var m = Module.init(t.allocator, .{ .format = format, .arch = arch });
+        defer m.deinit();
+        var f = try ir.parse(t.allocator, src);
+        defer f.deinit();
+        const init = try m.symbol("init");
+        try m.addFunc(t.allocator, &f, init, .local);
+        const entry = try m.symbol("entry");
+        try m.addData(entry, .local, .init_array, &(@as([8]u8, @splat(0))), 8, &.{.{ .at = 0, .sym = init }});
+        try t.expectEqual(SectionKind.init_array, m.symbols.items[entry].section.?);
+        const o = try m.write(t.allocator);
+        defer t.allocator.free(o);
+        switch (format) {
+            .elf => {
+                const off, const size, const typ = elfSection(o, ".init_array").?;
+                _ = off;
+                try t.expectEqual(@as(u64, 8), size);
+                try t.expectEqual(elf.sht_init_array, typ);
+                try t.expect(elfSection(o, ".rela.init_array") != null);
+            },
+            .macho => {
+                // section_64: the names, then addr, size, offset, align, reloff, nreloc and flags.
+                const at = std.mem.indexOf(u8, o, "__mod_init_func\x00").?;
+                try t.expectEqualStrings("__DATA", std.mem.sliceTo(o[at + 16 ..][0..16], 0));
+                try t.expectEqual(@as(u64, 8), std.mem.readInt(u64, o[at + 40 ..][0..8], .little));
+                try t.expectEqual(@as(u32, 1), std.mem.readInt(u32, o[at + 60 ..][0..4], .little));
+                try t.expectEqual(macho.s_mod_init_func_pointers, std.mem.readInt(u32, o[at + 64 ..][0..4], .little));
+            },
+        }
+    };
 }
 
 test "object: DWARF line tables" {
