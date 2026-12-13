@@ -30,6 +30,8 @@ pub const JitRuntime = @import("core/jit_runtime.zig");
 pub const object = @import("core/object.zig");
 /// Shared executable memory: one mapping, functions appended (AsmJit JitAllocator-like).
 pub const JitPool = @import("core/jit_pool.zig");
+/// Code and data in one mapping, side by side, for loaders that link objects in memory.
+pub const JitImage = @import("core/jit_image.zig");
 
 /// `pyrlyn_jit.x86_64.Assembler`, `.Gp`, `.ptr`, ... (void if disabled at build time)
 pub const x86_64 = if (opts.x86_64) @import("x86_64/assembler.zig") else void;
@@ -63,6 +65,7 @@ test {
     _ = @import("core/regalloc.zig");
     _ = @import("core/copyprop.zig");
     _ = @import("core/jit_pool.zig");
+    _ = @import("core/jit_image.zig");
     _ = @import("core/reg_classes.zig");
     _ = @import("fp_tests.zig");
     _ = @import("code_size_tests.zig");
