@@ -261,9 +261,15 @@ test "object ir: volatile accesses each compile to one memory instruction, in or
     const fun = try jit(&f, &cb);
     defer fun.release();
     if (builtin.cpu.arch == .aarch64) {
+        // Counts the native compiler's instructions, so it asks for its bytes, also in a
+        // `-Dcodegen-backend=llvm_orc` build where `jit` may hand the function to LLVM (marked
+        // volatile there: `src/llvm_orc_tests.zig`).
+        var native = CodeBuffer.init(t.allocator);
+        defer native.deinit();
+        _ = try host_compiler.compile(t.allocator, &f, &native, .{ .llvm = false });
         var loads: usize = 0;
         var stores: usize = 0;
-        const code = cb.code();
+        const code = native.code();
         var i: usize = 0;
         while (i + 4 <= code.len) : (i += 4) {
             const w = std.mem.readInt(u32, code[i..][0..4], .little);

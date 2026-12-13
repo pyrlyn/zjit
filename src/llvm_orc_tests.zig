@@ -371,3 +371,71 @@ test "llvm-orc: the tiered engine runs LLVM-compiled code" {
     try t.expectEqual(pj.engine.Tier.optimized, e.tier(id));
     try t.expectEqual(@as(u32, 0), e.stats().failed);
 }
+
+test "llvm-orc: frame slots and narrow loads/stores match the interpreter" {
+    if (!can_run) return error.SkipZigTest;
+    // Slot 1 sits 16 bytes above slot 0 (~ir.slotOffsets~), as in the interpreter: v16 checks it.
+    var f = try ir.parse(t.allocator,
+        \\func narrow 1
+        \\slot 16 8
+        \\slot 4 4
+        \\e:
+        \\  v1 = slot 0
+        \\  v2 = slot 1
+        \\  store.i8 v1 0 v0
+        \\  store.i16 v1 2 v0
+        \\  store.i32 v1 4 v0
+        \\  store v1 8 v0
+        \\  store.i32 v2 0 v0
+        \\  v3 = load.u8 v1 0
+        \\  v4 = load.s8 v1 0
+        \\  v5 = load.u16 v1 2
+        \\  v6 = load.s16 v1 2
+        \\  v7 = load.u32 v1 4
+        \\  v8 = load.s32 v2 0
+        \\  v9 = load v1 8
+        \\  v10 = add v3 v4
+        \\  v11 = add v10 v5
+        \\  v12 = add v11 v6
+        \\  v13 = xor v12 v7
+        \\  v14 = add v13 v8
+        \\  v15 = sub v14 v9
+        \\  v16 = sub v2 v1
+        \\  v17 = add v15 v16
+        \\  ret v17
+        \\
+    );
+    defer f.deinit();
+    try t.expect(pj.llvm_host.supports(&f));
+    var cases: [interesting.len + 4][]const i64 = undefined;
+    const all = interesting ++ [_]i64{ 0x7F, 0x80, 0xFFFF, -0x8000 };
+    for (&all, &cases) |*x, *c| c.* = x[0..1];
+    try expectMatchesInterpreter(&f, &cases);
+}
+
+test "llvm-orc: volatile accesses are neither merged nor dropped" {
+    if (!can_run) return error.SkipZigTest;
+    var f = try ir.parse(t.allocator,
+        \\func vol 2
+        \\e:
+        \\  store v0 0 v1 volatile
+        \\  v2 = load v0 0 volatile
+        \\  v3 = load v0 0 volatile
+        \\  v4 = load v0 8 volatile
+        \\  store v0 16 v2 volatile
+        \\  store v0 16 v3 volatile
+        \\  v5 = add v2 v3
+        \\  ret v5
+        \\
+    );
+    defer f.deinit();
+    try t.expect(pj.llvm_host.supports(&f));
+    var cb = pj.CodeBuffer.init(t.allocator);
+    defer cb.deinit();
+    try compileLlvm(&f, &cb);
+    const fun = try pj.JitRuntime.add(&cb);
+    defer fun.release();
+    var mem = [3]i64{ 0, 5, 0 };
+    try t.expectEqual(@as(i64, 84), fun.ptr(*const fn (*[3]i64, i64) callconv(.c) i64)(&mem, 42));
+    try t.expectEqualSlices(i64, &.{ 42, 5, 42 }, &mem);
+}
