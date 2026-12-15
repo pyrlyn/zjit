@@ -343,7 +343,7 @@ test "riscv64 compiler: fib compiles (byte-level, any host)" {
     const w0 = std.mem.readInt(u32, c[0..4], .little);
     try t.expectEqual(@as(u32, 0x00010113), w0 & 0x000FFFFF); // addi sp, sp, -n
     try t.expectEqual(@as(u32, 0x00008067), std.mem.readInt(u32, c[c.len - 4 ..][0..4], .little)); // ret
-    var g = try ir.parse(t.allocator, "func f 17\na:\n  ret v0\n");
+    var g = try ir.parse(t.allocator, std.fmt.comptimePrint("func f {d}\na:\n  ret v0\n", .{ir.max_args + 1}));
     defer g.deinit();
     try t.expectError(error.TooManyParams, compile(t.allocator, &g, &cb, .{}));
     var h = try ir.parse(t.allocator, "func f 0\na:\n  v0 = fconst.f64 1\n  v1 = cvt.i64.f64 v0\n  ret v1\n");

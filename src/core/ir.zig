@@ -12,7 +12,7 @@
 //!     vD = const <int>          vD = copy vA
 //!     vD = add|sub|mul|and|or|xor|shl|shr|sar|sdiv|srem vA vB
 //!     vD = load vA <disp>       store vA <disp> vB         (64-bit memory at vA+disp)
-//!     vD = call <addr> vA ...   (up to 16 args, C calling convention)
+//!     vD = call <addr> vA ...   (up to `max_args` args, C calling convention)
 //!     br <label>                cbr <cond> vA vB <then> <else>
 //!     ret vA
 //!
@@ -144,7 +144,9 @@ pub const Val = u128;
 
 pub const VReg = u32;
 /// Maximum call arguments and function parameters (extra ones are passed on the stack).
-pub const max_args = 16;
+pub const max_args = 64;
+/// Most integer arguments the reference interpreter passes to a native function (`call <addr>`).
+pub const interp_call_args = 16;
 /// Maximum block parameters, i.e. arguments on one `bra` edge or on each `cbra` edge
 /// (SSA form keeps every value that is live across a join in a block parameter).
 pub const max_edge_args = 4096;
@@ -1977,10 +1979,12 @@ pub fn interpretWithAllocator(gpa: std.mem.Allocator, f: *const Func, args: []co
                 .addr, .landingpad => return error.Unsupported,
                 .call => |x| {
                     if (x.sym != no_sym or x.ret_ty != .i64 or x.extended() or x.unwind != no_block) return error.Unsupported;
-                    // Up to `max_args` (what `verify` accepts); unused trailing args are 0.
+                    // Up to `interp_call_args` integers; unused trailing args are 0. A native C call of more would need a
+                    // function type of each arity, so the interpreter leaves those to compiled code.
+                    if (x.args.len > interp_call_args) return error.Unsupported;
                     const F = fn (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) callconv(.c) i64;
                     var a: std.meta.ArgsTuple(F) = undefined;
-                    inline for (0..max_args) |i| a[i] = if (i < x.args.len) toI(regs[x.args[i]]) else 0;
+                    inline for (0..interp_call_args) |i| a[i] = if (i < x.args.len) toI(regs[x.args[i]]) else 0;
                     regs[x.dst] = fromI(@call(.auto, @as(*const F, @ptrFromInt(x.addr)), a));
                 },
                 .fconst => |x| regs[x.dst] = x.bits,
@@ -2594,7 +2598,11 @@ test "ir: malformed input is an error, not a panic" {
         "func f 0\n:\n",
         "func f 0\na)(:\n  ret v0\n",
         "func f 0\na:\n  v4294967295 = const 1\n  ret v0\n",
-        "func f 1\na:\n  v1 = call 0 v0 v0 v0 v0 v0 v0 v0 v0 v0 v0 v0 v0 v0 v0 v0 v0 v0\n  ret v1\n",
+        "func f 1\na:\n  v1 = call 0" ++ comptime blk: {
+            var args: []const u8 = "";
+            for (0..max_args + 1) |_| args = args ++ " v0";
+            break :blk args;
+        } ++ "\n  ret v1\n",
         "func f 1\na:\n  br a v0 v0 v0 v0 v0 v0 v0 v0 v0 v0 v0 v0 v0 v0 v0 v0 v0\n",
     };
     // Rejected by `parse` or, for edge-argument counts, by `verify`.

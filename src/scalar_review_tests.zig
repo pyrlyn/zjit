@@ -100,9 +100,10 @@ pub fn interpretChecked(gpa: std.mem.Allocator, f: *const ir.Func, args: []const
                     @memcpy(p[0..x.ty.size()], std.mem.asBytes(&regs[x.src])[0..x.ty.size()]);
                 },
                 .call => |x| {
+                    if (x.args.len > ir.interp_call_args) return error.Trap; // no native function type of that arity
                     const F = fn (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) callconv(.c) i64;
                     var a: std.meta.ArgsTuple(F) = undefined;
-                    inline for (0..ir.max_args) |i| a[i] = if (i < x.args.len) ir.toI(regs[x.args[i]]) else 0;
+                    inline for (0..ir.interp_call_args) |i| a[i] = if (i < x.args.len) ir.toI(regs[x.args[i]]) else 0;
                     regs[x.dst] = ir.fromI(@call(.auto, @as(*const F, @ptrFromInt(x.addr)), a));
                 },
                 .fconst => |x| regs[x.dst] = x.bits,

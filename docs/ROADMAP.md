@@ -98,7 +98,7 @@ Builder.
   copies on edges), basic blocks, three-address instructions, `i64`, `f32`/`f64` and 128-bit vector
   types, a text parser, verifier, printer and a reference interpreter (the oracle for tests). The
   object-code extensions (frame slots, symbols, typed signatures) are in [OBJECT_FILES.md](OBJECT_FILES.md).
-- Lowering: shifts, signed division, stack-passed parameters and call arguments (up to 16),
+- Lowering: shifts, signed division, stack-passed parameters and call arguments (up to 64),
   immediate and spilled-operand memory folding, calls to absolute addresses, only-used callee-saved
   registers in the prolog and epilog. Calling conventions: SysV and Win64 (x86-64), AAPCS64,
   LP64 (RV64).
