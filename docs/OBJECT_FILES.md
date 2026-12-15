@@ -30,6 +30,7 @@ const bytes = try m.write(gpa); // the .o file
 | Data addresses | `R_X86_64_64`, `R_AARCH64_ABS64` (explicit addends) | `*_RELOC_UNSIGNED` (implicit addends) |
 | Unwind tables | `.eh_frame` (CIE + FDE per function, `R_X86_64_PC32` / `R_AARCH64_PREL32`), `.gcc_except_table` | `__LD,__compact_unwind` (one entry per function), `__TEXT,__gcc_except_tab` |
 | Thread-locals (`addTls`, `tlsaddr`) | `.tdata`, `STT_TLS` symbols; x86-64 general dynamic (`R_X86_64_TLSGD` + `call __tls_get_addr@PLT`), AArch64 TLS descriptors (`R_AARCH64_TLSDESC_*`) | `__thread_data` + `__thread_vars` descriptors (`__tlv_bootstrap`); `X86_64_RELOC_TLV`, `ARM64_RELOC_TLVP_LOAD_PAGE21/PAGEOFF12` |
+| Initializers (`addData` into `.init_array`) | `.init_array` (`SHT_INIT_ARRAY`), `R_*_64` per entry | `__DATA,__mod_init_func` (`S_MOD_INIT_FUNC_POINTERS`), `*_RELOC_UNSIGNED` per entry |
 | Line tables | `.debug_abbrev`, `.debug_info`, `.debug_ranges`, `.debug_line` (DWARF 4; `R_*_ABS64` addresses, `R_*_ABS32` section offsets) | `__DWARF,__debug_*` (section-relative `*_RELOC_UNSIGNED` addresses, read by dsymutil) |
 
 - Symbols: `Module.symbol(name)` creates or finds a symbol; it stays undefined (imported) until
@@ -96,6 +97,7 @@ const bytes = try m.write(gpa); // the .o file
 | `v2 = tlsaddr @x` | address of the calling thread's copy of thread-local `x` (`addTls`, or defined elsewhere) |
 | `v4 = load.u8/s8/u16/s16/u32/s32 v1 0` | narrow load, zero- or sign-extended to 64 bits |
 | `store.i8/i16/i32 v1 0 v4` | narrow store of the low bits |
+| `v4 = load.u32 v1 0 volatile` / `store v1 8 v4 volatile` | a volatile access, of any load or store form: it happens exactly once, in program order, as one access of its width; the optimizer leaves a function with one as written (object code) |
 
 - Typed signatures and typed calls (a float argument or result, or one of the call extensions
   above) are placed by `src/core/abi.zig`: GP and FP argument registers counted separately (6
