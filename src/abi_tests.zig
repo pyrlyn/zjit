@@ -855,6 +855,8 @@ test "abi: opaque Apple D/Q transport all shapes with exact memory and calls" {
         .{ @Vector(1, u64), "i64x1", .{0xFEDCBA9876543210} },
         .{ @Vector(16, u8), "i8x16", .{ 0xFF, 0x19, 0x38, 0x57, 0x76, 0x95, 0xB4, 0xD3, 0xF2, 0x11, 0x30, 0x4F, 0x6E, 0x8D, 0xAC, 0xCB } },
         .{ @Vector(8, u16), "i16x8", .{ 0xFFFF, 0x9876, 0xABCD, 0x1234, 0xF005, 0x8806, 0x7007, 0x6008 } },
+        .{ @Vector(4, u16), "i16x4", .{ 0xFFFF, 0x9876, 0x8001, 0x1234 } },
+        .{ @Vector(2, u32), "i32x2", .{ 0xFEDCBA98, 0x80000001 } },
     }) |item| {
         const V = item[0];
         const sh = item[1];
@@ -899,6 +901,8 @@ test "abi: opaque D/Q splat and exact bitwise runtime" {
         .{ @Vector(1, u64), "i64x1" },
         .{ @Vector(16, u8), "i8x16" },
         .{ @Vector(8, u16), "i16x8" },
+        .{ @Vector(4, u16), "i16x4" },
+        .{ @Vector(2, u32), "i32x2" },
     }) |item| {
         const V = item[0];
         const sh = item[1];
@@ -940,6 +944,8 @@ test "abi: opaque D/Q equality masks all lane bits in register and spill modes" 
         .{ @Vector(1, u64), "i64x1" },
         .{ @Vector(16, u8), "i8x16" },
         .{ @Vector(8, u16), "i16x8" },
+        .{ @Vector(4, u16), "i16x4" },
+        .{ @Vector(2, u32), "i32x2" },
     }) |item| {
         const V = item[0];
         const sh = item[1];
@@ -988,6 +994,8 @@ test "abi: opaque D/Q reduce all reads only each actual lane sign bit" {
         .{ @Vector(1, u64), "i64x1" },
         .{ @Vector(16, u8), "i8x16" },
         .{ @Vector(8, u16), "i16x8" },
+        .{ @Vector(4, u16), "i16x4" },
+        .{ @Vector(2, u32), "i32x2" },
     }) |item| {
         const V = item[0];
         const sh = item[1];
