@@ -192,5 +192,5 @@ test "abi: opaque layout rejects malformed input before touching output" {
     try t.expectError(error.InvalidShape, placeAppleVectorShapes(&.{.v2i64}, &.{}, &.{ .i8x8, .i16x8 }, &out));
     try t.expectError(error.InvalidShape, placeAppleVectorShapes(&.{ .v2i64, .v2i64 }, &.{}, &.{}, &out));
     try t.expectEqual(Place{ .gp = 7 }, out[0]);
-    for ([_]ir.VectorShape{ .i8x8, .i64x1, .i8x16, .i16x8 }, [_]u8{ 8, 1, 16, 8 }) |shape, lanes| try t.expectEqual(lanes, shape.lanes());
+    for ([_]ir.VectorShape{ .i8x8, .i64x1, .i8x16, .i16x8, .i16x4, .i32x2 }, [_]u8{ 8, 1, 16, 8, 4, 2 }) |shape, lanes| try t.expectEqual(lanes, shape.lanes());
 }
