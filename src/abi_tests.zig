@@ -295,6 +295,89 @@ test "abi: typed stack arguments in calls and in signatures" {
     }
 }
 
+/// Forty arguments, every fifth an f64: far past both register files, so most are on the stack.
+const wide_count = 40;
+fn wideIsFloat(i: usize) bool {
+    return i % 5 == 4;
+}
+/// `sum (i + 1) * arg`, the f64 arguments truncated: each argument weighs differently, so a swap shows.
+fn wideExpected(args: WideArgs) i64 {
+    var total: i64 = 0;
+    inline for (0..wide_count) |i| {
+        const v: i64 = if (comptime wideIsFloat(i)) @intFromFloat(args[i]) else args[i];
+        total +%= v *% (i + 1);
+    }
+    return total;
+}
+fn wideNative(a0: i64, a1: i64, a2: i64, a3: i64, a4: f64, a5: i64, a6: i64, a7: i64, a8: i64, a9: f64, a10: i64, a11: i64, a12: i64, a13: i64, a14: f64, a15: i64, a16: i64, a17: i64, a18: i64, a19: f64, a20: i64, a21: i64, a22: i64, a23: i64, a24: f64, a25: i64, a26: i64, a27: i64, a28: i64, a29: f64, a30: i64, a31: i64, a32: i64, a33: i64, a34: f64, a35: i64, a36: i64, a37: i64, a38: i64, a39: f64) callconv(.c) i64 {
+    return wideExpected(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39 });
+}
+const WideArgs = std.meta.ArgsTuple(@TypeOf(wideNative));
+fn wideArgs(seed: i64) WideArgs {
+    var args: WideArgs = undefined;
+    inline for (0..wide_count) |i| {
+        const v = seed *% 7919 +% @as(i64, i) * 104729 - 2_000_000;
+        args[i] = if (comptime wideIsFloat(i)) @floatFromInt(v) else v;
+    }
+    return args;
+}
+
+test "abi: forty arguments in signatures and calls, both ways with native code" {
+    if (!can_run) return error.SkipZigTest;
+    const gpa = t.allocator;
+    var sig: std.ArrayList(u8) = .empty;
+    defer sig.deinit(gpa);
+    for (0..wide_count) |i| try sig.appendSlice(gpa, if (wideIsFloat(i)) " f64" else " i64");
+    // Callee: the weighted sum, every parameter read.
+    var callee: std.ArrayList(u8) = .empty;
+    defer callee.deinit(gpa);
+    try callee.print(gpa, "func wide {d}{s} -> i64\ne:\n  v40 = const 0\n", .{ wide_count, sig.items });
+    var acc: usize = 40;
+    for (0..wide_count) |i| {
+        const base = 41 + 4 * i;
+        const value = if (wideIsFloat(i)) blk: {
+            try callee.print(gpa, "  v{d} = cvt.i64.f64 v{d}\n", .{ base, i });
+            break :blk base;
+        } else i;
+        try callee.print(gpa, "  v{d} = const {d}\n  v{d} = mul v{d} v{d}\n  v{d} = add v{d} v{d}\n", .{ base + 1, i + 1, base + 2, value, base + 1, base + 3, acc, base + 2 });
+        acc = base + 3;
+    }
+    try callee.print(gpa, "  ret v{d}\n", .{acc});
+    // Caller: passes its own forty parameters on to the function at @0 and returns its result.
+    var caller: std.ArrayList(u8) = .empty;
+    defer caller.deinit(gpa);
+    try caller.print(gpa, "func pass {d}{s} -> i64\ne:\n  v40 = call @0", .{ wide_count, sig.items });
+    for (0..wide_count) |i| try caller.print(gpa, " v{d}", .{i});
+    try caller.appendSlice(gpa, "\n  ret v40\n");
+    const F = *const @TypeOf(wideNative);
+    for ([_]Spill{ .regs, .spill }) |sp| {
+        var g = try ir.parse(gpa, callee.items);
+        defer g.deinit();
+        var gcb = CodeBuffer.init(gpa);
+        defer gcb.deinit();
+        const gf = try compileFor(&g, &gcb, sp);
+        defer gf.release();
+        // Native code calls the compiled callee.
+        for ([_]i64{ 1, -3, 1 << 40 }) |seed| {
+            const args = wideArgs(seed);
+            try t.expectEqual(wideExpected(args), @call(.auto, gf.ptr(F), args));
+        }
+        // The compiled caller calls native code, and the compiled callee.
+        for ([_]usize{ @intFromPtr(&wideNative), @intFromPtr(gf.ptr(*const anyopaque)) }) |target| {
+            var f = try parseWith(caller.items, &.{target});
+            defer f.deinit();
+            var cb = CodeBuffer.init(gpa);
+            defer cb.deinit();
+            const fun = try compileFor(&f, &cb, sp);
+            defer fun.release();
+            for ([_]i64{ 5, -7 }) |seed| {
+                const args = wideArgs(seed);
+                try t.expectEqual(wideExpected(args), @call(.auto, fun.ptr(F), args));
+            }
+        }
+    }
+}
+
 fn fsum(a: f32, b: f32, c: f32, d: f32, e: f32, f: f32, g: f32, h: f32, i: f32, j: f64, k: f32, n: i64) callconv(.c) f64 {
     return @as(f64, a + b + c + d + e + f + g + h) + @as(f64, i) * 10 + j * 100 + @as(f64, k) * 1000 + @as(f64, @floatFromInt(n)) * 10000;
 }

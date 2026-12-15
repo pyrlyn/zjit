@@ -2482,7 +2482,7 @@ test "a64 compiler: fib compiles (byte-level, any host)" {
     try t.expectEqual(@as(usize, 0), c.len % 4);
     try t.expect(std.mem.readInt(u32, c[0..4], .little) != 0xA9BF7BFD); // a leaf without a frame
     try t.expectEqual(@as(u32, 0xD65F03C0), std.mem.readInt(u32, c[c.len - 4 ..][0..4], .little)); // ret
-    var g = try ir.parse(t.allocator, "func f 17\na:\n  ret v0\n");
+    var g = try ir.parse(t.allocator, std.fmt.comptimePrint("func f {d}\na:\n  ret v0\n", .{ir.max_args + 1}));
     defer g.deinit();
     try t.expectError(error.TooManyParams, compile(t.allocator, &g, &cb, .{}));
 }
