@@ -1080,3 +1080,115 @@ test "abi: opaque local calls preserve scalar pair and x8 indirect result" {
         }
     }
 }
+
+test "abi: vector arguments keep their places beside an indirect or pair result" {
+    if (!can_run or builtin.cpu.arch != .aarch64 or !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    inline for (.{
+        .{ @Vector(2, u64), "" },
+        .{ @Vector(8, u8), "i8x8" },
+        .{ @Vector(1, u64), "i64x1" },
+        .{ @Vector(16, u8), "i8x16" },
+        .{ @Vector(8, u16), "i16x8" },
+        .{ @Vector(4, u16), "i16x4" },
+        .{ @Vector(2, u32), "i32x2" },
+    }) |item| {
+        const V = item[0];
+        const sh = item[1];
+        const size = @sizeOf(V);
+        const Vecs = [9][size]u8;
+        const Result = extern struct { v: Vecs, a: u64, b: u64 };
+        // Eight vectors fill v0..v7, so the f32 and the ninth vector go on the stack, where
+        // the vector is aligned to its own size; the integers go on in x0.. past them.
+        const Stock = struct {
+            fn all(v0: V, v1: V, v2: V, v3: V, v4: V, v5: V, v6: V, v7: V, v8: V) Vecs {
+                return .{ @bitCast(v0), @bitCast(v1), @bitCast(v2), @bitCast(v3), @bitCast(v4), @bitCast(v5), @bitCast(v6), @bitCast(v7), @bitCast(v8) };
+            }
+            fn big(a: u64, v0: V, v1: V, v2: V, v3: V, v4: V, v5: V, v6: V, v7: V, x: f32, v8: V, b: u64) callconv(.c) Result {
+                return .{ .v = all(v0, v1, v2, v3, v4, v5, v6, v7, v8), .a = a, .b = b +% @as(u64, @intFromFloat(x)) };
+            }
+            fn pair(out: *Vecs, a: u64, v0: V, v1: V, v2: V, v3: V, v4: V, v5: V, v6: V, v7: V, x: f32, v8: V, b: u64) callconv(.c) I2 {
+                out.* = all(v0, v1, v2, v3, v4, v5, v6, v7, v8);
+                return .{ .a = @bitCast(a), .b = @bitCast(b +% @as(u64, @intFromFloat(x))) };
+            }
+        };
+        const BigCall = fn (u64, V, V, V, V, V, V, V, V, f32, V, u64, usize) callconv(.c) Result;
+        const PairCall = fn (*Vecs, u64, V, V, V, V, V, V, V, V, f32, V, u64, usize) callconv(.c) I2;
+
+        // v0 is the result address or `out`, v1 `a`, v2..v9 and v11 the vectors, v10 the f32,
+        // v12 `b`, and v13 the address a caller calls.
+        const vecs = " v2i64 v2i64 v2i64 v2i64 v2i64 v2i64 v2i64 v2i64 f32 v2i64 i64";
+        comptime var shapes: []const u8 = "vector_abi\n";
+        comptime var stores: []const u8 = "";
+        inline for (.{ 2, 3, 4, 5, 6, 7, 8, 9, 11 }, 0..) |v, i| {
+            if (sh.len != 0) shapes = shapes ++ std.fmt.comptimePrint("vector_shape v{d} {s}\n", .{ v, sh });
+            stores = stores ++ std.fmt.comptimePrint("  store.v2i64 v0 {d} v{d}\n", .{ i * size, v });
+        }
+        const take = shapes ++ "e:\n" ++ stores ++ "  v13 = cvt.i64.f32 v10\n  v14 = add v12 v13\n";
+        const big_take = "func s 13 i64 i64" ++ vecs ++ " sret\n" ++ take ++
+            std.fmt.comptimePrint("  store v0 {d} v1\n  store v0 {d} v14\n  ret v0\n", .{ 9 * size, 9 * size + 8 });
+        const pair_take = "func p 13 i64 i64" ++ vecs ++ " -> i64 i64\n" ++ take ++ "  ret2 v1 v14\n";
+        // The last vector and `b` live across the call and overwrite what it returned.
+        const passed = " v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12\n";
+        const again = "  store.v2i64 v0 0 v11\n";
+
+        var rng = std.Random.DefaultPrng.init(50);
+        var v: [9]V = undefined;
+        for (&v) |*x| {
+            var raw: [size]u8 = undefined;
+            rng.random().bytes(&raw);
+            x.* = @bitCast(raw);
+        }
+        const a: u64 = 0xFEDCBA9876543210;
+        const b: u64 = 0x8765432101234567;
+        const want = Stock.big(a, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], 9.5, v[8], b);
+        var want_call = want;
+        want_call.v[0] = want.v[8];
+
+        for ([_]Spill{ .regs, .spill }) |sp| {
+            var bt = try ir.parse(t.allocator, big_take);
+            defer bt.deinit();
+            var bt_cb = CodeBuffer.init(t.allocator);
+            defer bt_cb.deinit();
+            const big_fn = try compileFor(&bt, &bt_cb, sp);
+            defer big_fn.release();
+            const big = big_fn.ptr(*const @TypeOf(Stock.big));
+            try t.expectEqual(want, big(a, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], 9.5, v[8], b));
+
+            var pt = try ir.parse(t.allocator, pair_take);
+            defer pt.deinit();
+            var pt_cb = CodeBuffer.init(t.allocator);
+            defer pt_cb.deinit();
+            const pair_fn = try compileFor(&pt, &pt_cb, sp);
+            defer pair_fn.release();
+            const pair = pair_fn.ptr(*const @TypeOf(Stock.pair));
+            var out: Vecs = undefined;
+            const got = pair(&out, a, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], 9.5, v[8], b);
+            try t.expectEqual(want.v, out);
+            try t.expectEqual(I2{ .a = @bitCast(want.a), .b = @bitCast(want.b) }, got);
+
+            inline for (.{ "@0", "*v13" }) |callee| {
+                var bc = try parseWith("func s 14 i64 i64" ++ vecs ++ " i64 sret\n" ++ shapes ++ "e:\n  v14 = call " ++ callee ++ " sret" ++ passed ++ again ++ "  ret v0\n", &.{@intFromPtr(&Stock.big)});
+                defer bc.deinit();
+                var bc_cb = CodeBuffer.init(t.allocator);
+                defer bc_cb.deinit();
+                const bc_fn = try compileFor(&bc, &bc_cb, sp);
+                defer bc_fn.release();
+
+                var pc = try parseWith("func p 14 i64 i64" ++ vecs ++ " i64 -> i64 i64\n" ++ shapes ++ "e:\n  v14, v15 = call.i64.i64 " ++ callee ++ passed ++ again ++ "  v16 = add v15 v12\n  ret2 v14 v16\n", &.{@intFromPtr(&Stock.pair)});
+                defer pc.deinit();
+                var pc_cb = CodeBuffer.init(t.allocator);
+                defer pc_cb.deinit();
+                const pc_fn = try compileFor(&pc, &pc_cb, sp);
+                defer pc_fn.release();
+
+                for ([_]usize{ @intFromPtr(&Stock.big), @intFromPtr(big) }) |f|
+                    try t.expectEqual(want_call, bc_fn.ptr(*const BigCall)(a, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], 9.5, v[8], b, f));
+                for ([_]usize{ @intFromPtr(&Stock.pair), @intFromPtr(pair) }) |f| {
+                    const r = pc_fn.ptr(*const PairCall)(&out, a, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], 9.5, v[8], b, f);
+                    try t.expectEqual(want_call.v, out);
+                    try t.expectEqual(I2{ .a = @bitCast(want.a), .b = @bitCast(want.b +% b) }, r);
+                }
+            }
+        }
+    }
+}

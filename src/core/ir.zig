@@ -1198,11 +1198,11 @@ pub const Func = struct {
         }
         if (f.hasVectorShapes()) try f.checkVectorShapes(out);
         for (f.param_abi, 0..) |a, i| if (a.narrow() and f.paramType(i) != .i64) return error.TypeMismatch;
-        for (f.param_types) |pt| if (pt.isVector() and (!f.vector_abi or f.sret_param or f.ret2_ty != null)) return error.TypeMismatch;
+        for (f.param_types) |pt| if (pt.isVector() and !f.vector_abi) return error.TypeMismatch;
         if ((f.ret2_ty orelse Type.i64).isVector() or (f.ret_ty.isVector() and (!f.vector_abi or f.sret_param or f.ret2_ty != null))) return error.TypeMismatch;
         for (f.blocks.items) |b| for (b.ops.items) |o| switch (o) {
             .call => |x| {
-                for (x.args) |arg| if (out[arg].isVector() and (!f.vector_abi or x.sret or x.dst2 != no_vreg)) return error.TypeMismatch;
+                for (x.args) |arg| if (out[arg].isVector() and !f.vector_abi) return error.TypeMismatch;
                 for (x.params(), 0..) |arg, i| if (x.argAbi(i).narrow() and out[arg] != .i64) return error.TypeMismatch;
             },
             else => {},
@@ -1214,16 +1214,12 @@ pub const Func = struct {
     /// No interpretation as legacy lanes, shape-changing copies or CFG edges.
     fn checkVectorShapes(f: *const Func, types: []const Type) TypeError!void {
         if (!f.vector_abi or f.hasBlockEdges() or f.vector_shapes.len > f.num_vregs) return error.TypeMismatch;
-        // Opaque temporaries and ordinary single-result calls may coexist
-        // with an external scalar-only GP pair or indirect result. This
-        // does not extend the vector ABI of the function itself.
+        // The result of such a function stays scalar: an indirect result takes
+        // x8 and a GP pair x0/x1, so neither moves a vector argument.
         if (f.sret_param or f.ret2_ty != null) {
             if (f.ret_ty != .i64 or (f.ret2_ty orelse Type.i64) != .i64 or
                 (f.sret_param and f.ret2_ty != null) or f.ret_shape != null)
                 return error.TypeMismatch;
-            for (0..f.params) |i| {
-                if (f.paramType(i).isVector() or f.vectorShape(@intCast(i)) != null) return error.TypeMismatch;
-            }
         }
         if (f.ret_shape != null and f.ret_ty != .v2i64) return error.TypeMismatch;
         var has_shape = f.ret_shape != null;
@@ -1266,7 +1262,7 @@ pub const Func = struct {
                     var shaped = dshape != null;
                     for (x.args) |v| shaped = shaped or f.vectorShape(v) != null;
                     if (x.dst2 != no_vreg and f.vectorShape(x.dst2) != null) return error.TypeMismatch;
-                    if (shaped and (x.sret or x.dst2 != no_vreg or x.tls)) return error.TypeMismatch;
+                    if (shaped and x.tls) return error.TypeMismatch;
                     if (x.indirect and f.vectorShape(x.args[0]) != null) return error.TypeMismatch;
                 },
                 else => {
@@ -3041,6 +3037,21 @@ test "ir: vector ABI is explicit, round trips, and preserves legacy refusals" {
     try t.expectError(error.TypeMismatch, bad_call.typeCheck(t.allocator));
 }
 
+test "ir: vector arguments beside an indirect or pair result need the vector ABI" {
+    const srcs = [_][]const u8{
+        "func s 2 i64 v2i64 sret\nvector_abi\ne:\n  v2 = call @x sret v0 v1\n  ret v0\n",
+        "func p 1 v4f32 -> i64 i64\nvector_abi\ne:\n  v1, v2 = call.i64.i64 @x v0\n  ret2 v1 v2\n",
+        "func m 1 v2i64 -> i64 f64\nvector_abi\ne:\n  v1, v2 = call.i64.f64 @x v0\n  ret2 v1 v2\n",
+    };
+    for (srcs) |src| {
+        var f = try parse(t.allocator, src);
+        defer f.deinit();
+        t.allocator.free(try f.verifyTypeCheck(t.allocator));
+        f.vector_abi = false;
+        try t.expectError(error.TypeMismatch, f.verifyTypeCheck(t.allocator));
+    }
+}
+
 test "ir: opaque vector shape metadata roundtrip allows only transport" {
     const src = "func f 2 i64 v2i64 -> v2i64\nvector_abi\nvector_shape v1 i8x8\nvector_shape v2 i8x8\nvector_shape v3 i8x8\nvector_return i8x8\ne:\n  v2 = copy v1\n  store.v2i64 v0 0 v2\n  v3 = load.v2i64 v0 0\n  ret v3\n";
     var f = try parse(t.allocator, src);
@@ -3147,10 +3158,14 @@ test "ir: opaque reduce all sign bits is explicit and scalar only" {
     try t.expectEqual(Type.i64, old_types[1]);
 }
 
-test "ir: opaque locals alone may coexist with scalar pair and sret" {
+test "ir: opaque arguments and locals may coexist with scalar pair and sret" {
     const good = [_][]const u8{
         "func p 2 i64 i64 -> i64 i64\nvector_abi\nvector_shape v2 i8x8\ne:\n  v2 = load.v2i64 v0 0\n  v3 = reduce_all_sign.v2i64 v2\n  ret2 v3 v1\n",
         "func s 3 sret\nvector_abi\nvector_shape v3 i8x16\nvector_shape v4 i8x16\ne:\n  v3 = load.v2i64 v1 0\n  v4 = call.v2i64 @x v3\n  store.v2i64 v0 0 v4\n  store v0 16 v2\n  ret v0\n",
+        "func p 1 v2i64 -> i64 i64\nvector_abi\nvector_shape v0 i8x8\ne:\n  v1 = reduce_all_sign.v2i64 v0\n  ret2 v1 v1\n",
+        "func s 2 i64 v2i64 sret\nvector_abi\nvector_shape v1 i8x16\ne:\n  store.v2i64 v0 0 v1\n  ret v0\n",
+        "func s 2 sret\nvector_abi\nvector_shape v2 i8x16\ne:\n  v2 = load.v2i64 v1 0\n  v3 = call @x sret v0 v2\n  ret v0\n",
+        "func p 1 i64 -> i64 i64\nvector_abi\nvector_shape v1 i8x8\ne:\n  v1 = load.v2i64 v0 0\n  v2, v3 = call.i64.i64 @x v1\n  ret2 v2 v3\n",
     };
     for (good) |src| {
         var f = try parse(t.allocator, src);
@@ -3158,12 +3173,12 @@ test "ir: opaque locals alone may coexist with scalar pair and sret" {
         t.allocator.free(try f.verifyTypeCheck(t.allocator));
         try t.expectError(error.Unsupported, interpret(&f, &.{}, 20));
     }
-    // Do not change vector ABI crossing a pair/indirect result boundary.
+    // A vector in the result itself, or a mixed pair result, stays refused.
     const bad = [_][]const u8{
-        "func p 1 v2i64 -> i64 i64\nvector_abi\nvector_shape v0 i8x8\ne:\n  v1 = reduce_all_sign.v2i64 v0\n  ret2 v1 v1\n",
-        "func s 2 i64 v2i64 sret\nvector_abi\nvector_shape v1 i8x16\ne:\n  store.v2i64 v0 0 v1\n  ret v0\n",
-        "func s 2 sret\nvector_abi\nvector_shape v2 i8x16\ne:\n  v2 = load.v2i64 v1 0\n  v3 = call @x sret v0 v2\n  ret v0\n",
-        "func p 1 i64 -> i64 i64\nvector_abi\nvector_shape v1 i8x8\ne:\n  v1 = load.v2i64 v0 0\n  v2, v3 = call.i64.i64 @x v1\n  ret2 v2 v3\n",
+        "func p 1 v2i64 -> v2i64 i64\nvector_abi\nvector_shape v0 i8x8\ne:\n  v1 = const 1\n  ret2 v0 v1\n",
+        "func s 2 i64 v2i64 -> v2i64 sret\nvector_abi\nvector_shape v1 i8x16\nvector_return i8x16\ne:\n  ret v1\n",
+        "func s 2 i64 v2i64 sret\nvector_abi\nvector_shape v1 i8x16\nvector_shape v2 i8x16\ne:\n  v2 = call.v2i64 @x sret v0 v1\n  ret v0\n",
+        "func p 1 v2i64\nvector_abi\nvector_shape v0 i8x8\nvector_shape v1 i8x8\ne:\n  v1, v2 = call.v2i64.i64 @x v0\n  ret v2\n",
         "func p 1 i64 -> i64 f64\nvector_abi\nvector_shape v1 i8x8\ne:\n  v1 = load.v2i64 v0 0\n  v2 = reduce_all_sign.v2i64 v1\n  v3 = cvt.f64.i64 v2\n  ret2 v2 v3\n",
     };
     for (bad) |src| {
