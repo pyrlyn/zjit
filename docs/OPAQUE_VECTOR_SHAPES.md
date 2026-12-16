@@ -198,7 +198,7 @@ result" refusals in eight units, four solely due to that reason (two
 Tokio units, mockall_derive cgu02 and proptest cgu07). This is measured
 evidence of a candidate, not measured after this change.
 
-Do not enable vector arguments or vector returns across a pair/indirect
+(Vector arguments are allowed since; see the last section.) Do not enable vector arguments or vector returns across a pair/indirect
 ABI boundary. Only an external scalar-only signature with an i64
 indirect-result pointer or i64+i64 GP pair result may have opaque local
 temporaries and ordinary single-result shaped calls. Mixed FP pair
@@ -226,3 +226,41 @@ passed with warnings as errors; local Zig/native runtime and object
 link not executed because disk is below 25 GiB guard. Full hosted
 legacy tests, native runtime and real C object linkage required before
 consumer pin. No coverage gain claimed before matched Tokio measurement.
+
+## D shapes of 16- and 32-bit lanes: i16x4 and i32x2
+
+`VectorShape` gains `i16x4` and `i32x2`, the 64-bit NEON types `uint16x4_t` and
+`int32x2_t` / `uint32x2_t`. rustc passes them directly to the Rust ABI
+functions of `core::arch` (zmij, which rust-analyzer formats floats with,
+calls such functions), and Apple ARM64 passes them in a D register as it does
+`i8x8`. They allow everything the other shapes allow: transport, splat
+(`dup v.4h` / `dup v.2s`), bitwise operations, equality (`cmeq v.4h` /
+`cmeq v.2s`) and the sign-bit reduction. The stock Apple assembler gives the
+encoding words that the compiler tests check. Every runtime fixture above
+runs both shapes too, in register and spill modes.
+
+Adding cases to the public `VectorShape` enum breaks a downstream exhaustive
+switch on it. ZRust, its only consumer, has none.
+
+## Vector arguments beside an indirect or pair result
+
+With `vector_abi`, a function or a call may take vector arguments, shaped or
+not, and return its result through `sret` or as a pair. The verifier used to
+refuse this; the Apple ARM64 lowerer already placed it. The result address
+goes to x8 and a pair comes back in x0/x1 (or the FP registers of its
+classes), so neither takes an argument register or moves a stack argument.
+rustc passes `core::arch` vectors this way throughout memchr and
+aho-corasick, which regex and ripgrep search with.
+
+The halves of the pair may be `i64`, `f32` or `f64`, in any mix: rustc
+returns a Rust pair such as `(u64, f64)` in x0 and d0.
+
+Still refused: a vector in the result of such a function or call, a shaped
+argument of a TLS call, shaped CFG edges and every target except Apple ARM64.
+
+The runtime test passes nine vectors of every shape and the unshaped `v2i64`,
+with an `f32` before the ninth on the stack, in both directions against the
+C calling convention of the Zig compiler, through direct and indirect calls,
+in register and spill modes. A second one returns a pair with a float beside
+two vectors of every shape; C has no such mixed result, so the generated code
+calls itself there, and a pair of two `f64` is checked as a C struct.

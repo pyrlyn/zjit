@@ -353,6 +353,8 @@ pub const enc = struct {
             .i8x8 => 0x0E010C00, // dup vD.8b, wN
             .i8x16 => 0x4E010C00, // dup vD.16b, wN
             .i16x8 => 0x4E020C00, // dup vD.8h, wN
+            .i16x4 => 0x0E020C00, // dup vD.4h, wN
+            .i32x2 => 0x0E040C00, // dup vD.2s, wN
             .i64x1 => return fmovFromGp(.f64, d, n), // one D lane
         };
         return base | u(n) << 5 | d;
@@ -363,6 +365,8 @@ pub const enc = struct {
             .i8x8 => 0x2E208C00,
             .i8x16 => 0x6E208C00,
             .i16x8 => 0x6E608C00,
+            .i16x4 => 0x2E608C00,
+            .i32x2 => 0x2EA08C00,
             .i64x1 => 0x7EE08C00,
         };
         return rrr(base, d, n, m);
@@ -371,7 +375,8 @@ pub const enc = struct {
     pub fn opaqueSignMask(shape: ir.VectorShape) u64 {
         return switch (shape) {
             .i8x8, .i8x16 => 0x8080808080808080,
-            .i16x8 => 0x8000800080008000,
+            .i16x8, .i16x4 => 0x8000800080008000,
+            .i32x2 => 0x8000000080000000,
             .i64x1 => 0x8000000000000000,
         };
     }
@@ -2488,7 +2493,7 @@ test "a64 compiler: fib compiles (byte-level, any host)" {
     try t.expectEqual(@as(usize, 0), c.len % 4);
     try t.expect(std.mem.readInt(u32, c[0..4], .little) != 0xA9BF7BFD); // a leaf without a frame
     try t.expectEqual(@as(u32, 0xD65F03C0), std.mem.readInt(u32, c[c.len - 4 ..][0..4], .little)); // ret
-    var g = try ir.parse(t.allocator, "func f 17\na:\n  ret v0\n");
+    var g = try ir.parse(t.allocator, std.fmt.comptimePrint("func f {d}\na:\n  ret v0\n", .{ir.max_args + 1}));
     defer g.deinit();
     try t.expectError(error.TooManyParams, compile(t.allocator, &g, &cb, .{}));
 }
@@ -2988,12 +2993,13 @@ test "a64 compiler: bra/cbra without block parameters compile like br/cbr" {
 test "compiler: opaque D/Q splat and bitwise encodings match stock assembler" {
     const e = enc;
     const got = [_]u32{
-        e.dupOpaque(.i8x8, 30, 16),                e.dupOpaque(.i8x16, 30, 16),               e.dupOpaque(.i16x8, 30, 16),            e.dupOpaque(.i64x1, 30, 16),
-        e.opaqueBitwise(.@"and", .i8x8, 30, 1, 2), e.opaqueBitwise(.@"or", .i64x1, 30, 1, 2), e.opaqueBitwise(.xor, .i8x8, 30, 1, 2), e.opaqueBitwise(.@"and", .i8x16, 30, 1, 2),
-        e.opaqueBitwise(.@"or", .i16x8, 30, 1, 2), e.opaqueBitwise(.xor, null, 30, 1, 2),
+        e.dupOpaque(.i8x8, 30, 16),                 e.dupOpaque(.i8x16, 30, 16),               e.dupOpaque(.i16x8, 30, 16),            e.dupOpaque(.i64x1, 30, 16),
+        e.opaqueBitwise(.@"and", .i8x8, 30, 1, 2),  e.opaqueBitwise(.@"or", .i64x1, 30, 1, 2), e.opaqueBitwise(.xor, .i8x8, 30, 1, 2), e.opaqueBitwise(.@"and", .i8x16, 30, 1, 2),
+        e.opaqueBitwise(.@"or", .i16x8, 30, 1, 2),  e.opaqueBitwise(.xor, null, 30, 1, 2),     e.dupOpaque(.i16x4, 30, 16),            e.dupOpaque(.i32x2, 30, 16),
+        e.opaqueBitwise(.@"and", .i32x2, 30, 1, 2),
     };
     // Independent clang -target arm64-apple-macos assembler naturally emits the D/Q forms.
-    const want = [_]u32{ 0x0e010e1e, 0x4e010e1e, 0x4e020e1e, 0x9e67021e, 0x0e221c3e, 0x0ea21c3e, 0x2e221c3e, 0x4e221c3e, 0x4ea21c3e, 0x6e221c3e };
+    const want = [_]u32{ 0x0e010e1e, 0x4e010e1e, 0x4e020e1e, 0x9e67021e, 0x0e221c3e, 0x0ea21c3e, 0x2e221c3e, 0x4e221c3e, 0x4ea21c3e, 0x6e221c3e, 0x0e020e1e, 0x0e040e1e, 0x0e221c3e };
     try t.expectEqualSlices(u32, &want, &got);
 }
 
@@ -3001,8 +3007,9 @@ test "compiler: opaque D/Q lane equality matches stock assembler words" {
     const got = [_]u32{
         enc.opaqueEq(.i8x8, 30, 1, 2),  enc.opaqueEq(.i8x16, 30, 1, 2),
         enc.opaqueEq(.i16x8, 30, 1, 2), enc.opaqueEq(.i64x1, 30, 1, 2),
+        enc.opaqueEq(.i16x4, 30, 1, 2), enc.opaqueEq(.i32x2, 30, 1, 2),
     };
-    // cmeq v30.8b/v30.16b/v30.8h/d30, v1/d1, v2/d2.
-    const want = [_]u32{ 0x2e228c3e, 0x6e228c3e, 0x6e628c3e, 0x7ee28c3e };
+    // cmeq v30.8b/v30.16b/v30.8h/d30, v1/d1, v2/d2; v30.4h/v30.2s.
+    const want = [_]u32{ 0x2e228c3e, 0x6e228c3e, 0x6e628c3e, 0x7ee28c3e, 0x2e628c3e, 0x2ea28c3e };
     try t.expectEqualSlices(u32, &want, &got);
 }
