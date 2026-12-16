@@ -797,7 +797,7 @@ test "vecnative: vectors and floats live across calls" {
     try cs.print(gpa, "  v2 = fconst.f64 7.5\n  v3 = cvt.i64.f64 v2\n  ret v3\n", .{});
     const callee = try h.compileNative(cs.items);
     defer callee.release();
-    const addr = @intFromPtr(callee.mem.ptr);
+    const addr = callee.entry();
     const src = try std.fmt.allocPrint(gpa,
         \\func vc 2
         \\e:

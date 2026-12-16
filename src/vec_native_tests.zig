@@ -105,7 +105,7 @@ pub fn check(src: []const u8, ptrs: u8, sets: []const []const i64, fill: Fill, o
         defer cb.deinit();
         _ = try host_compiler.compile(gpa, f, &cb, .{});
         natives[i] = try JitRuntime.add(&cb);
-        wraps[i] = try wrapper(@intFromPtr(natives[i].?.mem.ptr), f.params);
+        wraps[i] = try wrapper(natives[i].?.entry(), f.params);
     };
     const names = [_][]const u8{ "o2-interp", "native-o0", "native-o1", "native-o2" };
     const S = struct {

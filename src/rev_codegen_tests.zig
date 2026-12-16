@@ -356,7 +356,7 @@ fn checkFunc(src: []const u8, f: *const ir.Func, label: []const u8, inputs: []co
     };
     const fun = try JitRuntime.add(&cb);
     defer fun.release();
-    var w = try wrapper(@intFromPtr(fun.mem.ptr), f.params);
+    var w = try wrapper(fun.entry(), f.params);
     defer w.deinit();
     for (inputs, want, want_mems, 0..) |in, wnt, wm, ii| {
         const got = try runInterp(&w, in, &mem_got);

@@ -30,7 +30,7 @@ pub const Native = struct {
         _ = try w.addBlock("e");
         const args = try w.alloc().alloc(ir.VReg, f.params);
         for (args, 0..) |*a, i| a.* = @intCast(i);
-        try w.emit(0, .{ .call = .{ .dst = f.params, .addr = @intFromPtr(fun.mem.ptr), .args = args } });
+        try w.emit(0, .{ .call = .{ .dst = f.params, .addr = fun.entry(), .args = args } });
         try w.emit(0, .{ .ret = f.params });
         return .{ .fun = fun, .wrap = w };
     }

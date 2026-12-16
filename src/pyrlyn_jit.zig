@@ -6,6 +6,8 @@ const opts = @import("pyrlyn_jit_options");
 pub const c_api = @import("c_api.zig");
 
 pub const CodeBuffer = @import("core/code_buffer.zig").CodeBuffer;
+/// Code owned by a foreign JIT (LLVM ORC) that a `CodeBuffer` can stand for.
+pub const ForeignCode = @import("core/code_buffer.zig").Foreign;
 pub const Label = @import("core/code_buffer.zig").Label;
 pub const Arch = @import("core/arch.zig").Arch;
 pub const Environment = @import("core/arch.zig").Environment;
@@ -25,6 +27,8 @@ pub const opt = @import("core/opt/opt.zig");
 pub const engine = @import("core/engine.zig");
 /// Optional LLVM C API backend for integer IR (JIT and LLVM Interpreter).
 pub const llvm = @import("core/llvm.zig");
+/// Host codegen through LLVM ORC (`-Dcodegen-backend=llvm_orc`): `supports`, `tryCompile`, `diagnostic`.
+pub const llvm_host = @import("core/llvm_host_compile.zig");
 pub const JitRuntime = @import("core/jit_runtime.zig");
 /// Relocatable object files (ELF64, Mach-O 64) from compiled IR and data: `object.Module`.
 pub const object = @import("core/object.zig");

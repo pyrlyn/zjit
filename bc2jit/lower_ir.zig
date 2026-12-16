@@ -190,6 +190,16 @@ pub fn lowerIr(gpa: std.mem.Allocator, t: lower.Target, f: bc.Function, cb: *jit
 /// `lowerIr` with the IR optimizer (`jit.opt`) run at `level` before code generation; `.o2`
 /// also vectorizes loops for the target's vector unit (AArch64 NEON, x86-64 SSE).
 pub fn lowerIrOpt(gpa: std.mem.Allocator, t: lower.Target, f: bc.Function, cb: *jit.CodeBuffer, level: jit.opt.Level) Error!void {
+    return lowerIrWith(gpa, t, f, cb, level, true);
+}
+
+/// `lowerIr` that always emits machine code bytes into `cb`: the native compilers, also in a
+/// `-Dcodegen-backend=llvm_orc` build (where `lowerIr` for the host may yield foreign LLVM code).
+pub fn lowerIrNative(gpa: std.mem.Allocator, t: lower.Target, f: bc.Function, cb: *jit.CodeBuffer) Error!void {
+    return lowerIrWith(gpa, t, f, cb, .o0, false);
+}
+
+fn lowerIrWith(gpa: std.mem.Allocator, t: lower.Target, f: bc.Function, cb: *jit.CodeBuffer, level: jit.opt.Level, llvm: bool) Error!void {
     var g = try toIr(gpa, f);
     defer g.deinit();
     if (level != .o0) {
@@ -203,10 +213,10 @@ pub fn lowerIrOpt(gpa: std.mem.Allocator, t: lower.Target, f: bc.Function, cb: *
     }
     switch (t) {
         .x86_64 => if (comptime opts.x86_64) {
-            _ = jit.x86_64_compiler.compile(gpa, &g, cb, .{}) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.CompileFailed;
+            _ = jit.x86_64_compiler.compile(gpa, &g, cb, .{ .llvm = llvm }) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.CompileFailed;
         } else return error.BackendNotBuilt,
         .aarch64 => if (comptime opts.aarch64) {
-            _ = jit.aarch64_compiler.compile(gpa, &g, cb, .{}) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.CompileFailed;
+            _ = jit.aarch64_compiler.compile(gpa, &g, cb, .{ .llvm = llvm }) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.CompileFailed;
         } else return error.BackendNotBuilt,
         .riscv64 => _ = jit.riscv_compiler.compile(gpa, &g, cb, .{}) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.CompileFailed,
     }

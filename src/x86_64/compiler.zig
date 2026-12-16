@@ -54,6 +54,7 @@ const copyprop = @import("../core/copyprop.zig");
 const Stream = @import("compiler_buffer.zig").Buffer;
 const cpu = @import("cpu.zig");
 const CodeBuffer = @import("../core/code_buffer.zig").CodeBuffer;
+const llvm_host = @import("../core/llvm_host_compile.zig");
 const Gp = x.Gp;
 const Xmm = bld.Xmm;
 
@@ -166,6 +167,11 @@ pub const Options = struct {
     /// The object format's thread-local access sequence (`ir` `tlsaddr`): Mach-O TLV
     /// descriptors, otherwise ELF general dynamic. The host's by default.
     macho: bool = @import("builtin").os.tag.isDarwin(),
+    /// In a `-Dcodegen-backend=llvm_orc` build on an x86-64 host: compile functions of the
+    /// integer subset with LLVM ORC (`core/llvm_host_compile.zig`) instead of emitting machine
+    /// code. `cb` then holds foreign code, not bytes. False forces the native compiler; so do
+    /// unwind info and a restricted register set, which only the native compiler honours.
+    llvm: bool = true,
 };
 
 pub const Stats = struct {
@@ -1899,6 +1905,11 @@ fn tracksUnwind(comptime B: type) bool {
 
 /// IR -> bytes in `cb` (finalized). Runs dead-code, jump-to-next and branch-shortening passes.
 pub fn compile(gpa: std.mem.Allocator, f: *const ir.Func, cb: *CodeBuffer, opts: Options) !Stats {
+    if (comptime llvm_host.enabled) {
+        if (opts.llvm and opts.unwind == null and opts.allocatable == allocatable and opts.fp_allocatable == fp_allocatable) {
+            if (try llvm_host.tryCompile(gpa, f, cb, .x86_64)) return .{};
+        }
+    }
     if (opts.shorten_branches) {
         var stream = Stream.init(gpa, cb);
         defer stream.deinit();
@@ -1985,7 +1996,7 @@ test "compiler: fib compiles to expected shape (byte-level, any host)" {
     defer f.deinit();
     var cb = CodeBuffer.init(t.allocator);
     defer cb.deinit();
-    const st = try compile(t.allocator, &f, &cb, .{});
+    const st = try compile(t.allocator, &f, &cb, .{ .llvm = false });
     try t.expectEqual(@as(u32, 0), st.spills);
     const c = cb.code();
     // A leaf without spills or callee-saved registers has no frame; the loop is one compare at
@@ -2137,7 +2148,7 @@ test "compiler: immediate and memory operand folding (byte-level, any host)" {
     defer f.deinit();
     var cb = CodeBuffer.init(t.allocator);
     defer cb.deinit();
-    const st = try compile(t.allocator, &f, &cb, .{});
+    const st = try compile(t.allocator, &f, &cb, .{ .llvm = false });
     // add 5 (lea), imul 7, cmp 7 and `sub v1` in block a (v1 is a block-0 constant) fold; 3e9
     // does not fit imm32. v1 and v4 never need a register.
     try t.expectEqual(@as(u32, 4), st.folded_imm);
@@ -2168,7 +2179,7 @@ test "compiler: block parameters (SSA input)" {
     defer f.deinit();
     var cb = CodeBuffer.init(t.allocator);
     defer cb.deinit();
-    _ = try compile(t.allocator, &f, &cb, .{});
+    _ = try compile(t.allocator, &f, &cb, .{ .llvm = false });
     if (!can_run) return;
     for ([_]i64{ 0, 1, 10, 90 }) |n| {
         const want = try ir.interpret(&f, &.{n}, 1 << 20);
@@ -2260,7 +2271,7 @@ test "compiler: splitting and coalescing are exercised and execute correctly" {
     try t.expect(st.spills > 0 and st.segments > 0);
     var cb2 = CodeBuffer.init(t.allocator);
     defer cb2.deinit();
-    const st2 = try compile(t.allocator, &f, &cb2, .{ .algo = .graph });
+    const st2 = try compile(t.allocator, &f, &cb2, .{ .algo = .graph, .llvm = false });
     try t.expect(st2.coalesced > 0);
     if (!can_run) return;
     for ([_]i64{ 1, 2, 7 }) |n| {
