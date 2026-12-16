@@ -198,7 +198,7 @@ result" refusals in eight units, four solely due to that reason (two
 Tokio units, mockall_derive cgu02 and proptest cgu07). This is measured
 evidence of a candidate, not measured after this change.
 
-Do not enable vector arguments or vector returns across a pair/indirect
+(Vector arguments are allowed since; see the last section.) Do not enable vector arguments or vector returns across a pair/indirect
 ABI boundary. Only an external scalar-only signature with an i64
 indirect-result pointer or i64+i64 GP pair result may have opaque local
 temporaries and ordinary single-result shaped calls. Mixed FP pair
@@ -241,3 +241,22 @@ runs both shapes too, in register and spill modes.
 
 Adding cases to the public `VectorShape` enum breaks a downstream exhaustive
 switch on it. ZRust, its only consumer, has none.
+
+## Vector arguments beside an indirect or pair result
+
+With `vector_abi`, a function or a call may take vector arguments, shaped or
+not, and return its result through `sret` or as a pair. The verifier used to
+refuse this; the Apple ARM64 lowerer already placed it. The result address
+goes to x8 and a pair comes back in x0/x1 (or the FP registers of its
+classes), so neither takes an argument register or moves a stack argument.
+rustc passes `core::arch` vectors this way throughout memchr and
+aho-corasick, which regex and ripgrep search with.
+
+Still refused: a vector in the result of such a function or call, a mixed
+GP/FP pair result of a function that uses shapes, a shaped argument of a TLS
+call, shaped CFG edges and every target except Apple ARM64.
+
+The runtime test passes nine vectors of every shape and the unshaped `v2i64`,
+with an `f32` before the ninth on the stack, in both directions against the
+C calling convention of the Zig compiler, through direct and indirect calls,
+in register and spill modes.
