@@ -1192,3 +1192,69 @@ test "abi: vector arguments keep their places beside an indirect or pair result"
         }
     }
 }
+
+test "abi: opaque vector arguments keep their places beside a pair result with a float" {
+    if (!can_run or builtin.cpu.arch != .aarch64 or !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    inline for (.{
+        .{ @Vector(8, u8), "i8x8" },
+        .{ @Vector(1, u64), "i64x1" },
+        .{ @Vector(16, u8), "i8x16" },
+        .{ @Vector(8, u16), "i16x8" },
+        .{ @Vector(4, u16), "i16x4" },
+        .{ @Vector(2, u32), "i32x2" },
+    }) |item| {
+        const V = item[0];
+        const size = @sizeOf(V);
+        const Out = extern struct { first: [size]u8 align(16), last: [size]u8 align(16), a: f64 align(16), n: i64, kept: [size]u8 };
+        const shapes = "vector_abi\nvector_shape v1 " ++ item[1] ++ "\nvector_shape v4 " ++ item[1] ++ "\ne:\n";
+        const params = " i64 v2i64 f64 i64 v2i64";
+        // The f64 comes in d1 and leaves in d0 (or d1), where the first vector (or the f64 itself) came in.
+        inline for (.{
+            .{ "f64", "i64", "v2 v3", "v5", "v6" },
+            .{ "i64", "f64", "v3 v2", "v6", "v5" },
+        }) |kinds| {
+            const take = "func p 5" ++ params ++ " -> " ++ kinds[0] ++ " " ++ kinds[1] ++ "\n" ++ shapes ++
+                "  store.v2i64 v0 0 v1\n  store.v2i64 v0 16 v4\n  ret2 " ++ kinds[2] ++ "\n";
+            // The last vector lives across the call, whose results are stored by their kinds.
+            const pass = "func c 5" ++ params ++ " -> i64\n" ++ shapes ++
+                "  v5, v6 = call." ++ kinds[0] ++ "." ++ kinds[1] ++ " @0 v0 v1 v2 v3 v4\n" ++
+                "  store.f64 v0 32 " ++ kinds[3] ++ "\n  store v0 40 " ++ kinds[4] ++ "\n  store.v2i64 v0 48 v4\n  ret v3\n";
+            for ([_]Spill{ .regs, .spill }) |sp| {
+                var callee = try ir.parse(t.allocator, take);
+                defer callee.deinit();
+                var callee_cb = CodeBuffer.init(t.allocator);
+                defer callee_cb.deinit();
+                const callee_fn = try compileFor(&callee, &callee_cb, sp);
+                defer callee_fn.release();
+                var caller = try parseWith(pass, &.{@intFromPtr(callee_fn.ptr(*const fn () callconv(.c) void))});
+                defer caller.deinit();
+                var caller_cb = CodeBuffer.init(t.allocator);
+                defer caller_cb.deinit();
+                const caller_fn = try compileFor(&caller, &caller_cb, sp);
+                defer caller_fn.release();
+                var raw: [2][size]u8 = undefined;
+                for (std.mem.asBytes(&raw), 1..) |*x, i| x.* = @intCast(i * 7);
+                var out: Out = undefined;
+                const call = caller_fn.ptr(*const fn (*Out, V, f64, i64, V) callconv(.c) i64);
+                try t.expectEqual(@as(i64, -77), call(&out, @bitCast(raw[0]), 1.625, -77, @bitCast(raw[1])));
+                try t.expectEqual(raw[0], out.first);
+                try t.expectEqual(raw[1], out.last);
+                try t.expectEqual(@as(f64, 1.625), out.a);
+                try t.expectEqual(@as(i64, -77), out.n);
+                try t.expectEqual(raw[1], out.kept);
+            }
+        }
+    }
+    // Two floats are a C struct in d0 and d1, so the compiler of this test checks the registers.
+    var two = try ir.parse(t.allocator, "func p 4 v2i64 f64 v2i64 f64 -> f64 f64\nvector_abi\nvector_shape v0 i8x16\nvector_shape v2 i8x16\ne:\n  ret2 v3 v1\n");
+    defer two.deinit();
+    for ([_]Spill{ .regs, .spill }) |sp| {
+        var cb = CodeBuffer.init(t.allocator);
+        defer cb.deinit();
+        const f = try compileFor(&two, &cb, sp);
+        defer f.release();
+        const V = @Vector(16, u8);
+        const got = f.ptr(*const fn (V, f64, V, f64) callconv(.c) F2)(@splat(1), 2.5, @splat(3), 4.5);
+        try t.expectEqual(F2{ .a = 4.5, .b = 2.5 }, got);
+    }
+}

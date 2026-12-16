@@ -252,11 +252,15 @@ classes), so neither takes an argument register or moves a stack argument.
 rustc passes `core::arch` vectors this way throughout memchr and
 aho-corasick, which regex and ripgrep search with.
 
-Still refused: a vector in the result of such a function or call, a mixed
-GP/FP pair result of a function that uses shapes, a shaped argument of a TLS
-call, shaped CFG edges and every target except Apple ARM64.
+The halves of the pair may be `i64`, `f32` or `f64`, in any mix: rustc
+returns a Rust pair such as `(u64, f64)` in x0 and d0.
+
+Still refused: a vector in the result of such a function or call, a shaped
+argument of a TLS call, shaped CFG edges and every target except Apple ARM64.
 
 The runtime test passes nine vectors of every shape and the unshaped `v2i64`,
 with an `f32` before the ninth on the stack, in both directions against the
 C calling convention of the Zig compiler, through direct and indirect calls,
-in register and spill modes.
+in register and spill modes. A second one returns a pair with a float beside
+two vectors of every shape; C has no such mixed result, so the generated code
+calls itself there, and a pair of two `f64` is checked as a C struct.
