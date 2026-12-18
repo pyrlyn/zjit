@@ -970,8 +970,10 @@ pub fn AssemblerT(comptime opts: Options) type {
         pub fn imulRRI64(a: Self, dst: Gp, src: Gp, imm: i64, tmp: Gp) Error!void {
             if (std.math.cast(i32, imm)) |i| return a.imulRRI(dst, src, i);
             if (tmp == dst) return error.InvalidOperand;
+            // `tmp == src`: copy the source out before the constant overwrites it.
+            if (tmp == src) try a.movRR(dst, src);
             try a.movRI(tmp, imm);
-            if (dst != src) try a.movRR(dst, src);
+            if (dst != src and tmp != src) try a.movRR(dst, src);
             return a.imulRR(dst, tmp);
         }
 
@@ -1133,6 +1135,22 @@ test "imm64 helpers" {
         0xAF, 0xD3,
     }, cb.code());
     try std.testing.expectError(error.InvalidOperand, a.aluRI64(.add, .rax, 1 << 40, .rax));
+}
+
+test "imulRRI64: tmp may be the source register" {
+    var cb = CodeBuffer.init(std.testing.allocator);
+    defer cb.deinit();
+    const a = AssemblerT(.{ .validate = true }).init(&cb);
+    // rdx = rcx * 2^40 with rcx as the scratch: the source is copied before it is overwritten.
+    try a.imulRRI64(.rdx, .rcx, 1 << 40, .rcx); // 48 89 CA; 48 B9 <imm64>; 48 0F AF D1
+    try std.testing.expectEqualSlices(u8, &.{
+        0x48, 0x89, 0xCA,
+        0x48, 0xB9, 0x00,
+        0x00, 0x00, 0x00,
+        0x00, 0x01, 0x00,
+        0x00, 0x48, 0x0F,
+        0xAF, 0xD1,
+    }, cb.code());
 }
 
 test "mov" {
