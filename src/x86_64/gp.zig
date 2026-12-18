@@ -551,6 +551,9 @@ fn emitExact(comptime cm: CpuMode, buf: *CodeBuffer, forms: []const Form, ops: [
         b.n = 1;
     }
     try buf.ensure(17);
+    // A failure below (invalid label, no memory for the fixup) removes the prefix too.
+    const first = buf.len;
+    errdefer buf.len = first;
     if (cur_opt.lock) buf.put8(0xF0);
     const start = buf.offset();
     for (b.b[0..b.n]) |x| buf.put8(x);
