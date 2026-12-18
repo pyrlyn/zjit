@@ -625,6 +625,12 @@ test "c api: opcode fast path emits the same bytes as the mnemonic path; pool" {
     }
 }
 
+test "c api: the library version is the package version (build.zig.zon, pyrlyn-jit.pc)" {
+    var buf: [32]u8 = undefined;
+    const lib = try std.fmt.bufPrint(&buf, "{d}.{d}.{d}", .{ version_major, version_minor, version_patch });
+    try std.testing.expectEqualStrings(@import("pyrlyn_jit_options").package_version, lib);
+}
+
 test "c api: version, errors, IR compile + eval" {
     try std.testing.expectEqual(@as(u32, 0x000400), pjit_version());
     const src = "func f 2\ne:\n  v2 = add v0 v1\n  ret v2\n";
