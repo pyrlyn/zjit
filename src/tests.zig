@@ -816,3 +816,20 @@ test "aarch64 NEON: add.4s / mul.4s execute" {
     try cb.emitBytes(std.mem.asBytes(&@as(u32, 0xd65f03c0)));
     try t.expectEqual([4]u32{ 4, 9, 16, 5 }, try runVec4(&cb, .{ 1, 2, 3, 0 }, .{ 2, 3, 4, 5 }));
 }
+
+test "gp: lock prefix rolls back on invalid RIP label and x86 mode rejects rip" {
+    const gp = @import("x86_64/gp.zig");
+    var cb = CodeBuffer.init(std.testing.allocator);
+    defer cb.deinit();
+    try std.testing.expectError(error.InvalidLabel, gp.emitOpt(&cb, .add, .{
+        gp.ripLabel(.{ .id = 99 }, .d),
+        gp.r32(.rax),
+    }, .{ .lock = true }));
+    try std.testing.expectEqual(@as(usize, 0), cb.code().len);
+
+    try std.testing.expectError(error.InvalidOperand, gp.emitIn(.x86, &cb, .mov, .{
+        gp.r32(.rax),
+        gp.rip(0, .d),
+    }));
+    try std.testing.expectEqual(@as(usize, 0), cb.code().len);
+}

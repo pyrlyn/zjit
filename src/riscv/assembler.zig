@@ -429,7 +429,7 @@ pub fn AssemblerT(comptime opts: Options) type {
             if (a.buf.labelOffset(l)) |target| {
                 const d: i64 = @as(i64, target) - at;
                 const lim: i64 = if (kind == .rv_cb9) 1 << 8 else 1 << 11;
-                if (d < -lim or d >= lim) return error.DisplacementOutOfRange;
+                if (@mod(d, 2) != 0 or d < -lim or d >= lim) return error.DisplacementOutOfRange;
                 return a.half(if (kind == .rv_cb9) core.rvPatchCB(h, d) else core.rvPatchCJ(h, d));
             }
             try a.half(h);
@@ -586,8 +586,8 @@ pub fn AssemblerT(comptime opts: Options) type {
             return a.shiftImm(rd, rs1, shamt, 5, 0x10);
         }
         pub fn lui(a: Self, rd: X, imm20: u32) Error!void {
-            if (opts.compress) if (rd != .zero and rd != .sp and imm20 != 0 and (imm20 < 32 or imm20 >= 0xFFFE0)) return a.cLui(rd, @as(i64, @as(i20, @bitCast(@as(u20, @intCast(imm20))))));
             if (opts.validate and imm20 > 0xFFFFF) return error.InvalidOperand;
+            if (opts.compress) if (rd != .zero and rd != .sp and imm20 != 0 and imm20 <= 0xFFFFF and (imm20 < 32 or imm20 >= 0xFFFE0)) return a.cLui(rd, @as(i64, @as(i20, @bitCast(@as(u20, @intCast(imm20))))));
             return a.word(imm20 << 12 | rd.n() << 7 | 0x37);
         }
         pub fn auipc(a: Self, rd: X, imm20: u32) Error!void {
@@ -708,7 +708,7 @@ pub fn AssemblerT(comptime opts: Options) type {
             if (a.buf.labelOffset(l)) |target| {
                 const d: i64 = @as(i64, target) - at;
                 const lim: i64 = if (kind == .rv_b12) 1 << 12 else 1 << 20;
-                if (d < -lim or d >= lim) return error.DisplacementOutOfRange;
+                if (@mod(d, 2) != 0 or d < -lim or d >= lim) return error.DisplacementOutOfRange;
                 return a.word(if (kind == .rv_b12) core.rvPatchB(w, d) else core.rvPatchJ(w, d));
             }
             try a.word(w);
@@ -1390,4 +1390,25 @@ test "riscv: RV32 auto-compress (c.lwsp/c.swsp, c.lw, ILP32 prolog stays valid)"
     try a.slli(.a0, .a1, 3); // rd != rs1: 32-bit
     try t.expectEqual(@as(usize, 12), cb.code().len);
     _ = try a.prolog(&.{.s1}, 0);
+}
+
+test "riscv: compressed lui rejects out-of-range imm20 without panic" {
+    var cb = CodeBuffer.init(t.allocator);
+    defer cb.deinit();
+    const a = AssemblerT(.{ .compress = true }).init(&cb);
+    try t.expectError(error.InvalidOperand, a.lui(.a0, 0x100000));
+    try t.expectEqual(@as(usize, 0), cb.code().len);
+}
+
+test "riscv: backward branches reject odd byte displacements" {
+    var cb = CodeBuffer.init(t.allocator);
+    defer cb.deinit();
+    const a = AssemblerT(.{ .compress = true }).init(&cb);
+    const l = try a.newLabel();
+    try a.bind(l);
+    try cb.emitBytes(&.{0x00});
+    try t.expectError(error.DisplacementOutOfRange, a.jal(.zero, l));
+    try t.expectError(error.DisplacementOutOfRange, a.b(.eq, .a0, .a1, l));
+    try t.expectError(error.DisplacementOutOfRange, a.cJ(l));
+    try t.expectError(error.DisplacementOutOfRange, a.cBeqz(.a0, l));
 }
