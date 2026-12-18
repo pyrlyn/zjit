@@ -1,7 +1,14 @@
+---
+title: Limitations
+tags:
+  - zjit
+  - reference
+---
+
 # Limitations
 
-This page lists what is not covered. What exists is in [ROADMAP.md](ROADMAP.md) ("Current state") and
-[ARCHITECTURE.md](ARCHITECTURE.md) ("Instruction coverage").
+This page lists what is not covered. What exists is in [[ROADMAP]] ("Current state") and
+[[ARCHITECTURE]] ("Instruction coverage").
 
 - The hand-written x86-64 emitters use 64-bit operands only; other operand sizes, SSE/AVX/AVX-512
   and the rest of the GP set go through `inst` and `vinst` (below). The hand-written AArch64
@@ -9,7 +16,7 @@ This page lists what is not covered. What exists is in [ROADMAP.md](ROADMAP.md) 
   ABI (`pjit_a64_emit`).
 - Builder, Compiler and register allocator exist (x86-64, AArch64, x86, RV64). The Compilers
   reject IR they cannot lower with `error.UnsupportedType`: x86 (32-bit) and RV64 take integer IR
-  only, vectors need x86-64 or AArch64 ([FLOAT_LOWERING.md](FLOAT_LOWERING.md)). There is no
+  only, vectors need x86-64 or AArch64 ([[FLOAT_LOWERING]]). There is no
   disassembling formatter; `Logger`, `LogHooks` and the Builder formatter print what was emitted.
 - The x86-64 Compiler with the Win64 convention takes untyped (all `i64`) signatures only: typed
   signatures, typed calls, float or pair results return `error.UnsupportedType`.
@@ -21,7 +28,7 @@ This page lists what is not covered. What exists is in [ROADMAP.md](ROADMAP.md) 
   forward branches after `post` ran, so `ev.bytes` of a forward branch shows a zero displacement.
 - JIT code: one section; no relocations or base address (absolute calls go through `mov r11, imm; call r11`).
   Relocatable object files (ELF64, Mach-O 64) come from `object.Module`; see
-  [OBJECT_FILES.md](OBJECT_FILES.md) for what they support and their limitations.
+  [[OBJECT_FILES]] for what they support and their limitations.
 - `JitRuntime` owns one 16 KiB-granule mapping per live function. Up to eight released
   single-page mappings (128 KiB) are cached process-wide per linked runtime; larger mappings
   and releases under cache contention are unmapped. `trimCache()` releases idle pages.
@@ -43,7 +50,7 @@ This page lists what is not covered. What exists is in [ROADMAP.md](ROADMAP.md) 
 - `jit_runtime.add` fills the unused tail of the executable mapping with traps, so a stray jump past the code faults instead of running garbage.
 - x86-64 `CallConv.sysv` / `.win64` / `.host`: argument, return and callee-saved registers, Win64 shadow space. `prolog(saved, locals)` / `epilog(saved, adj)` build an rbp frame keeping rsp 16-byte aligned.
 - x86-64 `cc.stackArg(i)`: `[rbp + 16 + shadow + 8*(i - nregs)]` for stack-passed integer arguments (SysV and Win64).
-- AArch64 `prolog(saved, locals)` / `epilog(saved, n)`: `stp x29, x30` frame, callee-saved registers (`CallConv.callee_saved`, x19..x28) pushed in `stp` pairs, up to 4080 bytes of locals. `CallConv.args` (x0..x7) and `CallConv.stackArgOffset(i)` (offset from x29, 8-byte slots; this legacy helper remains unchanged). The optional typed compiler `ArgAbi` metadata models packed narrow integer stack widths on Apple AArch64; other targets refuse that metadata. See [OBJECT_FILES.md](OBJECT_FILES.md).
+- AArch64 `prolog(saved, locals)` / `epilog(saved, n)`: `stp x29, x30` frame, callee-saved registers (`CallConv.callee_saved`, x19..x28) pushed in `stp` pairs, up to 4080 bytes of locals. `CallConv.args` (x0..x7) and `CallConv.stackArgOffset(i)` (offset from x29, 8-byte slots; this legacy helper remains unchanged). The optional typed compiler `ArgAbi` metadata models packed narrow integer stack widths on Apple AArch64; other targets refuse that metadata. See [[OBJECT_FILES]].
 
 ## Buffer limits
 
@@ -51,7 +58,7 @@ This page lists what is not covered. What exists is in [ROADMAP.md](ROADMAP.md) 
 
 ## Generated GP instruction set (x86-64)
 
-`zig build gen-tables` (tools/gen_tables.zig) turns the legacy-encoded GP instructions of LLVM's X86 target description into `src/x86_64/gp_table.zig` (1067 forms, 201 mnemonics: ALU, shifts/rotates, mul/div, bit ops, movzx/movsx, cmov/set, xchg, bswap, popcnt/lzcnt/tzcnt, crc32, movbe, ...); see [llvm-tables.md](llvm-tables.md). Use it through `Assembler.inst`:
+`zig build gen-tables` (tools/gen_tables.zig) turns the legacy-encoded GP instructions of LLVM's X86 target description into `src/x86_64/gp_table.zig` (1067 forms, 201 mnemonics: ALU, shifts/rotates, mul/div, bit ops, movzx/movsx, cmov/set, xchg, bswap, popcnt/lzcnt/tzcnt, crc32, movbe, ...); see [[llvm-tables]]. Use it through `Assembler.inst`:
 
 ```zig
 const gp = x.gp;
@@ -112,7 +119,7 @@ AArch64, `aarch64/neon.zig`: `add/sub/mul` (16b/8h/4s/2d), `fadd/fsub/fmul/fmla`
 - macOS: anonymous RW mapping + `mach_vm_remap` (shared alias) + `mprotect` RX. Linux: `memfd_create` + two `MAP_SHARED` mappings. Other OSes, including Windows: compile error; use `add` (single mapping, default, unchanged).
 - Opt-in: `add` stays the default; nothing changes unless you call `addDual`.
 - Test: `jit_runtime: dual mapping ...` in `src/tests.zig` runs code, patches through `rw`, checks the trap-filled tail.
-- Limitations: one mapping per function (16 KiB granule); for many functions in shared chunks use `JitPool` ([ARCHITECTURE.md](ARCHITECTURE.md)). Under Rosetta 2 patches through the alias are not observed (translation cache), so the test skips the patch check there (`underRosetta()`). Hardened-runtime apps without `com.apple.security.cs.allow-unsigned-executable-memory` may get `ProtectFailed`; use `add` (MAP_JIT) then. Linux is compile-checked only from the Mac.
+- Limitations: one mapping per function (16 KiB granule); for many functions in shared chunks use `JitPool` ([[ARCHITECTURE]]). Under Rosetta 2 patches through the alias are not observed (translation cache), so the test skips the patch check there (`underRosetta()`). Hardened-runtime apps without `com.apple.security.cs.allow-unsigned-executable-memory` may get `ProtectFailed`; use `add` (MAP_JIT) then. Linux is compile-checked only from the Mac.
 
 ## Sticky errors and error handler
 

@@ -1,3 +1,10 @@
+---
+title: IR optimizer and tiered engine
+tags:
+  - zjit
+  - reference
+---
+
 # IR optimizer and tiered engine
 
 `pyrlyn_jit.opt` rewrites an `ir.Func` in place into an equivalent, faster function that every
@@ -118,7 +125,7 @@ pointer the resolver cannot see. Inlining only applies with a resolver (`ir_call
 ## Other entry points
 
 - C API: `pjit_ir_compile_opt(buffer, src, len, arch, level)` (levels 0-2; vectors at level 2 on
-  x86-64 and AArch64). See [c-api.md](c-api.md).
+  x86-64 and AArch64). See [[c-api]].
 - bc2jit: `-O0`, `-O1`, `-O2` for KXBC v1 with the pyrlyn backend (`driver.Options.opt_level`).
 
 ## Testing

@@ -1,3 +1,10 @@
+---
+title: Building
+tags:
+  - zjit
+  - guide
+---
+
 # Building
 
 Dependencies:
@@ -57,7 +64,7 @@ The project is called zjit. Its build artifacts use the `pyrlyn-jit` / `pyrlyn_j
 | Kind | Name |
 |---|---|
 | Zig module (`build.zig`, `@import`) | `pyrlyn_jit` (the bytecode module is `bc2jit`) |
-| Zig package dependency name (`build.zig.zon`) | your choice, for example `zjit` (see [OBJECT_FILES.md](OBJECT_FILES.md#using-zjit-as-a-zig-package)) |
+| Zig package dependency name (`build.zig.zon`) | your choice, for example `zjit` (see [[OBJECT_FILES#Using zjit as a Zig package\|OBJECT_FILES.md]]) |
 | Static / shared library | `libpyrlyn-jit.a`, `libpyrlyn-jit.{dylib,so}` |
 | Headers | `include/pyrlyn_jit.h`, `pyrlyn_jit.hpp`, `pyrlyn_jit_fast.h`, `bc2jit.h` |
 | C symbol prefix | `pjit_` (bytecode API: `pjit_bc2jit_`) |

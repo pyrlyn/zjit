@@ -109,7 +109,9 @@ pub const Pool = struct {
     }
 
     fn newChunk(p: *Pool, min: usize) Error!u32 {
-        const size = std.mem.alignForward(usize, @max(min, p.opts.chunk_size), page);
+        const want = @max(min, p.opts.chunk_size);
+        if (want > std.math.maxInt(isize) - page) return error.MapFailed; // rounding up would overflow
+        const size = std.mem.alignForward(usize, want, page);
         var ch: Chunk = undefined;
         switch (p.mode) {
             .dual => if (rt.dual_mapping_supported) {
@@ -281,6 +283,14 @@ test "jit pool: many functions share one chunk, all callable, release and reuse"
     const g = try p.addBytes(retConst(arch, 77, &buf));
     try t.expectEqual(@as(u64, 77), g.ptr(*const fn () callconv(.c) u64)() & 0xFFFF);
     p.release(g);
+}
+
+test "jit pool: a chunk size that cannot be mapped is an error" {
+    // `pjit_pool_new` passes the caller's size through: rounding it up must not overflow.
+    var p = Pool.init(t.allocator, .{ .chunk_size = std.math.maxInt(usize) });
+    defer p.deinit();
+    try t.expectError(error.MapFailed, p.addBytes(&.{0}));
+    try t.expectEqual(@as(usize, 0), p.mapped);
 }
 
 test "jit pool: function larger than a chunk gets its own chunk" {

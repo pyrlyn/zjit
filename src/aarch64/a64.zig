@@ -1,5 +1,6 @@
-//! Table-driven AArch64 (A64) encoder for the GP and ASIMD forms of AsmJit's ISA database
-//! (`db/isa_aarch64.json`, generated into a64_table.zig by scripts/gen_a64_tables.py).
+//! Table-driven AArch64 (A64) encoder for the forms of a64_table.zig, which
+//! tools/gen_tables.zig (`zig build gen-tables`) generates from LLVM's AArch64 target
+//! description (docs/llvm-tables.md).
 //!
 //!     try a64.emit(&buf, .add, &.{ a64.x(1), a64.x(2), a64.imm(16) });
 //!     try a64.emit(&buf, .ld1, &.{ a64.vec(1, .a4s), a64.vec(2, .a4s), a64.ptrPost(a64.x(3), 32) });

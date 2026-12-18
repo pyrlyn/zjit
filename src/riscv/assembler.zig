@@ -586,7 +586,7 @@ pub fn AssemblerT(comptime opts: Options) type {
             return a.shiftImm(rd, rs1, shamt, 5, 0x10);
         }
         pub fn lui(a: Self, rd: X, imm20: u32) Error!void {
-            if (opts.compress) if (rd != .zero and rd != .sp and imm20 != 0 and (imm20 < 32 or imm20 >= 0xFFFE0)) return a.cLui(rd, @as(i64, @as(i20, @bitCast(@as(u20, @intCast(imm20))))));
+            if (opts.compress) if (rd != .zero and rd != .sp and imm20 != 0 and (imm20 < 32 or (imm20 >= 0xFFFE0 and imm20 <= 0xFFFFF))) return a.cLui(rd, @as(i64, @as(i20, @bitCast(@as(u20, @intCast(imm20))))));
             if (opts.validate and imm20 > 0xFFFFF) return error.InvalidOperand;
             return a.word(imm20 << 12 | rd.n() << 7 | 0x37);
         }
@@ -1061,6 +1061,16 @@ test "riscv: C extension subset (GNU as reference values)" {
     try t.expectError(error.InvalidOperand, a.cLi(.a0, 32));
     try t.expectError(error.InvalidOperand, a.cLdsp(.a0, 12));
     try t.expectError(error.InvalidOperand, a.cMv(.a0, .zero));
+}
+
+test "riscv: auto-compress rejects a lui immediate wider than 20 bits" {
+    var cb = CodeBuffer.init(t.allocator);
+    defer cb.deinit();
+    const a = AssemblerC.init(&cb);
+    try t.expectError(error.InvalidOperand, a.lui(.a0, 0x100000));
+    try t.expectEqual(@as(usize, 0), cb.len);
+    try a.lui(.a0, 0xFFFFF); // c.lui a0, -1
+    try t.expectEqual(@as(u16, 0x757D), std.mem.readInt(u16, cb.code()[0..2], .little));
 }
 
 test "riscv: branches and jal with labels (forward fixups and backward)" {

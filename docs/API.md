@@ -1,10 +1,17 @@
+---
+title: API
+tags:
+  - zjit
+  - reference
+---
+
 # API
 
 Zig names are members of the `pyrlyn_jit` module (`const pjit = @import("pyrlyn_jit");`). This page
 covers the hand-written assemblers and the runtime; the other layers have their own pages:
-IR optimizer and engine ([OPTIMIZER.md](OPTIMIZER.md)), object files ([OBJECT_FILES.md](OBJECT_FILES.md)),
-safety layer ([SAFETY.md](SAFETY.md)), bytecode ([bc2jit/README.md](../bc2jit/README.md)), C ABI
-([c-api.md](c-api.md)).
+IR optimizer and engine ([[OPTIMIZER]]), object files ([[OBJECT_FILES]]),
+safety layer ([[SAFETY]]), bytecode ([bc2jit/README.md](../bc2jit/README.md)), C ABI
+([[c-api]]).
 
 ## Core
 | Item | What it does |
@@ -15,7 +22,7 @@ safety layer ([SAFETY.md](SAFETY.md)), bytecode ([bc2jit/README.md](../bc2jit/RE
 | `cb.code()` | the emitted bytes |
 | `a.newLabel()`, `a.bind(label)` | labels; backward branches resolve at once, forward ones in `finalize` |
 | `JitRuntime.add(&cb)` | acquire an exclusive executable mapping (W^X; `MAP_JIT` on Apple arm64), `.ptr(T)`, `.release()`; up to 128 KiB of released pages cached |
-| `JitRuntime.addDual(&cb)` | dual RW/RX mapping (macOS, Linux): `f.rw`, `f.rx`, `f.write(offset, bytes)`; see [LIMITATIONS.md](LIMITATIONS.md) |
+| `JitRuntime.addDual(&cb)` | dual RW/RX mapping (macOS, Linux): `f.rw`, `f.rx`, `f.write(offset, bytes)`; see [[LIMITATIONS]] |
 | `JitPool.Pool.init(gpa, .{})`, `pool.add(&cb)`, `pool.release(f)` | many functions in shared executable chunks (not thread-safe) |
 | `JitRuntime.trimCache()` | release idle cached mappings, returns bytes unmapped; live functions unaffected, best effort under contention |
 
@@ -83,12 +90,12 @@ try cb.finalize();
 ```
 
 The IR text format is documented at the top of `src/core/ir.zig`. `pjit.opt.optimize` runs the
-optimizer before compiling and `pjit.engine` tiers up hot functions ([OPTIMIZER.md](OPTIMIZER.md)).
+optimizer before compiling and `pjit.engine` tiers up hot functions ([[OPTIMIZER]]).
 
 ## C / C++ / Rust (`include/pyrlyn_jit.h`)
 
 A stable C ABI with a header-only C++ RAII wrapper (`include/pyrlyn_jit.hpp`). It is used from
-Rust via plain `extern "C"`. Full reference: [docs/c-api.md](c-api.md).
+Rust via plain `extern "C"`. Full reference: [[c-api]].
 
 ```c
 pjit_buffer *b; pjit_func *f;

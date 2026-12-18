@@ -1,3 +1,10 @@
+---
+title: zjit C API (and C++, Rust, Zig)
+tags:
+  - zjit
+  - reference
+---
+
 # zjit C API (and C++, Rust, Zig)
 
 `include/pyrlyn_jit.h` is a stable C ABI over pyrlyn-jit. It uses only scalars, opaque handles

@@ -1,3 +1,10 @@
+---
+title: Object files and object-code IR
+tags:
+  - zjit
+  - reference
+---
+
 # Object files and object-code IR
 
 The IR Compilers (x86-64, AArch64) can produce relocatable object files for a system linker,
