@@ -200,7 +200,8 @@ pub const Module = struct {
     /// `syms` (for `ir.Func.symbols`: the module symbol of each function symbol).
     pub fn addCode(m: *Module, sym: u32, binding: Binding, code: []const u8, relocs: []const Reloc, syms: []const u32) Error!void {
         for (relocs) |r| {
-            if (r.sym >= syms.len or syms[r.sym] >= m.symbols.items.len or r.at + relocWidth(r.kind) > code.len) return error.BadRelocation;
+            // (`r.at + width` could wrap.)
+            if (r.sym >= syms.len or syms[r.sym] >= m.symbols.items.len or r.at > code.len or code.len - r.at < relocWidth(r.kind)) return error.BadRelocation;
             if (!kindFits(r.kind, m.target)) return error.UnsupportedRelocation;
         }
         const at = try m.define(sym, binding, .text, code_align);
@@ -219,7 +220,7 @@ pub const Module = struct {
     /// Defines `sym` as data in `kind` (not `.text` / `.bss`) with 64-bit address relocations.
     pub fn addData(m: *Module, sym: u32, binding: Binding, kind: SectionKind, bytes: []const u8, al: u32, relocs: []const DataReloc) Error!void {
         std.debug.assert(kind != .text and kind != .bss);
-        for (relocs) |r| if (r.sym >= m.symbols.items.len or r.at + 8 > bytes.len) return error.BadRelocation;
+        for (relocs) |r| if (r.sym >= m.symbols.items.len or r.at > bytes.len or bytes.len - r.at < 8) return error.BadRelocation;
         const at = try m.define(sym, binding, kind, al);
         try m.bytes[@backingInt(kind)].appendSlice(m.gpa, bytes);
         m.symbols.items[sym].size = bytes.len;
@@ -1343,6 +1344,22 @@ fn sample(target: Target) !Module {
     try m.addCode(w, .weak, code[code.len - 4 ..], &.{}, &.{});
     m.hide(w);
     return m;
+}
+
+test "object: a relocation offset near the integer limit is rejected" {
+    var m = Module.init(t.allocator, .{ .format = .elf, .arch = .x86_64 });
+    defer m.deinit();
+    const f = try m.symbol("f");
+    const g = try m.symbol("g");
+    const d = try m.symbol("d");
+    const code = [_]u8{ 0xE8, 0, 0, 0, 0, 0xC3 };
+    const far: Reloc = .{ .at = std.math.maxInt(u32) - 1, .kind = .x86_branch32, .sym = 0, .addend = -4 };
+    try t.expectError(error.BadRelocation, m.addCode(f, .global, &code, &.{far}, &.{g}));
+    const zero: [8]u8 = @splat(0);
+    try t.expectError(error.BadRelocation, m.addData(d, .global, .data, &zero, 8, &.{.{ .at = std.math.maxInt(u64) - 3, .sym = g }}));
+    // Nothing was defined by the failed calls.
+    try m.addCode(f, .global, &code, &.{.{ .at = 1, .kind = .x86_branch32, .sym = 0, .addend = -4 }}, &.{g});
+    try m.addData(d, .global, .data, &zero, 8, &.{.{ .at = 0, .sym = g }});
 }
 
 test "object: ELF64 relocatable layout (x86-64 and AArch64)" {
