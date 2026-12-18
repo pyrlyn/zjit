@@ -200,7 +200,8 @@ pub const Module = struct {
     /// `syms` (for `ir.Func.symbols`: the module symbol of each function symbol).
     pub fn addCode(m: *Module, sym: u32, binding: Binding, code: []const u8, relocs: []const Reloc, syms: []const u32) Error!void {
         for (relocs) |r| {
-            if (r.sym >= syms.len or syms[r.sym] >= m.symbols.items.len or r.at + relocWidth(r.kind) > code.len) return error.BadRelocation;
+            const w = relocWidth(r.kind);
+            if (r.sym >= syms.len or syms[r.sym] >= m.symbols.items.len or r.at > code.len or code.len - r.at < w) return error.BadRelocation;
             if (!kindFits(r.kind, m.target)) return error.UnsupportedRelocation;
         }
         const at = try m.define(sym, binding, .text, code_align);
@@ -219,7 +220,7 @@ pub const Module = struct {
     /// Defines `sym` as data in `kind` (not `.text` / `.bss`) with 64-bit address relocations.
     pub fn addData(m: *Module, sym: u32, binding: Binding, kind: SectionKind, bytes: []const u8, al: u32, relocs: []const DataReloc) Error!void {
         std.debug.assert(kind != .text and kind != .bss);
-        for (relocs) |r| if (r.sym >= m.symbols.items.len or r.at + 8 > bytes.len) return error.BadRelocation;
+        for (relocs) |r| if (r.sym >= m.symbols.items.len or r.at > bytes.len or bytes.len - r.at < 8) return error.BadRelocation;
         const at = try m.define(sym, binding, kind, al);
         try m.bytes[@backingInt(kind)].appendSlice(m.gpa, bytes);
         m.symbols.items[sym].size = bytes.len;
@@ -499,7 +500,11 @@ fn kindFits(k: RelocKind, target: Target) bool {
     };
 }
 fn relocWidth(k: RelocKind) u32 {
-    return if (k == .abs64) 8 else 4;
+    return switch (k) {
+        .abs64 => 8,
+        .x86_tlsgd_pcrel32 => tlsgd_call_field + 4,
+        else => 4,
+    };
 }
 
 // ---- byte helpers ----------------------------------------------------------------------
@@ -1740,4 +1745,28 @@ test "object: DWARF line tables" {
             try t.expect(std.mem.indexOf(u8, o, "src/b.rs\x00") != null);
         }
     };
+}
+
+test "object: relocation bounds checks reject wraparound and truncated tlsgd" {
+    var m = Module.init(t.allocator, .{ .format = .elf, .arch = .x86_64 });
+    defer m.deinit();
+    const fn_sym = try m.symbol("f");
+    const ext = try m.symbol("ext");
+    const data_sym = try m.symbol("d");
+    const code: [10]u8 = @splat(0x90);
+    try t.expectError(error.BadRelocation, m.addCode(fn_sym, .global, &code, &.{.{
+        .at = std.math.maxInt(u32) - 1,
+        .kind = .x86_branch32,
+        .sym = 0,
+    }}, &.{ext}));
+    try t.expectError(error.BadRelocation, m.addCode(fn_sym, .global, &code, &.{.{
+        .at = 0,
+        .kind = .x86_tlsgd_pcrel32,
+        .sym = 0,
+    }}, &.{ext}));
+    const bytes: [16]u8 = @splat(0);
+    try t.expectError(error.BadRelocation, m.addData(data_sym, .global, .data, &bytes, 8, &.{.{
+        .at = std.math.maxInt(u64) - 3,
+        .sym = ext,
+    }}));
 }
