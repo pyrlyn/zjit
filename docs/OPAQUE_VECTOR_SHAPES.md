@@ -1,3 +1,10 @@
+---
+title: Additive opaque SIMD transport (Apple ARM64)
+tags:
+  - zjit
+  - spec
+---
+
 # Additive opaque SIMD transport (Apple ARM64)
 
 ZRust's real Apple ARM64 diagnostic inventory after integrating the existing

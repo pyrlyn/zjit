@@ -1,3 +1,10 @@
+---
+title: Float lowering in the Compilers
+tags:
+  - zjit
+  - reference
+---
+
 # Float lowering in the Compilers
 
 Scalar float IR and 128-bit vector IR (`src/core/ir.zig`) compiled by the register-allocating
@@ -15,7 +22,7 @@ Compilers (roadmap §2).
 Rejected IR returns `error.UnsupportedType` (`PJIT_ERR_UNSUPPORTED` through the C API); it
 is never miscompiled. The supported set is `reg_classes.support`; the x86-64 and AArch64 Compilers
 enable `vectors` themselves. The x86-64 Compiler with the Win64 convention takes untyped
-signatures only (see [LIMITATIONS.md](LIMITATIONS.md)).
+signatures only (see [[LIMITATIONS]]).
 
 ## Design
 
@@ -26,7 +33,7 @@ signatures only (see [LIMITATIONS.md](LIMITATIONS.md)).
 - **ABI**: without a typed signature, IR parameters, call arguments and `ret` are `i64`, so
   float values never cross the ABI in registers. Typed signatures (`func f 2 f64 i64 -> f64`)
   and typed calls (`call.f64 @sym`, float arguments) pass floats in xmm0..7 / v0..7, GP and FP
-  arguments counted separately, registers only ([OBJECT_FILES.md](OBJECT_FILES.md)). The FP run has no callee-saved registers: a float live across a call is
+  arguments counted separately, registers only ([[OBJECT_FILES]]). The FP run has no callee-saved registers: a float live across a call is
   spilled (8-byte slot).
 - **x86-64**: SSE/SSE2 scalar forms (`addss`, `minss`, `ucomiss`, `movss`, `movq`, ...) as
   Builder nodes (`sseRR`, `sseRM`, `sseMR`, `movqXR`, ...), encoded by the shared vector table.
@@ -40,7 +47,7 @@ signatures only (see [LIMITATIONS.md](LIMITATIONS.md)).
   FP spill slots and SSE2 (`pmulld` only when SSE4.1 is allowed by `-Dx86-features` and present on
   the host; otherwise `pmuludq`/`pshufd` for v4i32 `mul` and scalar `imul` per lane for v2i64).
   AArch64 uses NEON on the q registers; v29 is an extra scratch in functions with a vector
-  `min`/`max`. The loop vectorizer in [OPTIMIZER.md](OPTIMIZER.md) produces this IR.
+  `min`/`max`. The loop vectorizer in [[OPTIMIZER]] produces this IR.
 - **Semantics** (same as the interpreter): `min`/`max` return the second operand when
   unordered or equal (x86 `minss`; AArch64 lowers to `fcmp` + `fcsel`, not `fmin`); `fcmp` is
   ordered (false on NaN) except `ne`.

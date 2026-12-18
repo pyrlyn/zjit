@@ -1,3 +1,10 @@
+---
+title: "LLJIT (llvm_orc) vs native zjit: benchmark report"
+tags:
+  - zjit
+  - research
+---
+
 # LLJIT (llvm_orc) vs native zjit: benchmark report
 
 Date: 2026-12-14. Branch `feat/lljit-backend-prototype` (PR #124). Machine: Apple M3 Max (arm64), 64 GiB, macOS 27.0.1, Zig 0.17.0 (mise), Homebrew LLVM 23.1.5 (`libLLVM.23.1.dylib`, 169,369,168 bytes = 162 MiB). **The machine was not idle**: load average 7.5–10 during all runs (other agents work on it), so absolute numbers are noisy; the ranges below are min–max over 5 alternating rounds (native, llvm_orc, native, llvm_orc, ...). Differences of 10x and more are far outside this noise; differences of a few percent are not significant.

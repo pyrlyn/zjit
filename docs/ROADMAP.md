@@ -1,3 +1,10 @@
+---
+title: Roadmap
+tags:
+  - zjit
+  - reference
+---
+
 # Roadmap
 
 This is the single roadmap index. Detailed plans live in the linked sections.
@@ -15,14 +22,14 @@ Done and merged:
 - Compiler (IR -> register allocator -> Builder): x86-64, AArch64 (AAPCS64), x86-32 and RV64 (LP64,
   executed under qemu in CI); shifts, signed division, stack-passed arguments, SSA block parameters,
   immediate/memory folding; IR has i64, f32/f64 and 128-bit vector types. x86-64 and AArch64
-  lower scalar float and vectors ([FLOAT_LOWERING.md](FLOAT_LOWERING.md)); x86 (32-bit) and RV64
+  lower scalar float and vectors ([[FLOAT_LOWERING]]); x86 (32-bit) and RV64
   take integer IR only and return `error.UnsupportedType` for the rest.
 - Register allocator: linear scan with splitting at calls and of spilled values; optional graph
   coloring (Chaitin-Briggs with Briggs coalescing, `Config.algo = .graph`); opt-in hints and
   clobber masks.
 - IR optimizer (`opt`, levels `.o0`..`.o2`: SSA, SCCP, instcombine, GVN, DCE, CFG simplification,
   LICM, inlining, loop rotation, a 128-bit loop vectorizer, block layout) and the tiered `engine`
-  (profiled tier-0 code, automatic tier-up); see [OPTIMIZER.md](OPTIMIZER.md).
+  (profiled tier-0 code, automatic tier-up); see [[OPTIMIZER]].
 - Stable C ABI (`include/pyrlyn_jit.h`) with C, C++, Rust and Zig examples in `examples/`; CMake adapter.
 - `bc2jit` (#63, out of draft with KXBC v1): compiles a KXBC bytecode function for
   `--arch x86-64|aarch64|riscv` and runs it on the host; v1 adds control flow, locals and the full
@@ -33,7 +40,7 @@ Done and merged:
 - Object files (`object.Module`): ELF64 (x86-64, AArch64) and Mach-O 64 (arm64, x86-64) with
   relocations, symbols and `.rodata` / `.data.rel.ro` / `.data` / `.bss`; object-code IR (typed
   float signatures and calls, frame slots, symbol addresses and calls, narrow memory) on the
-  x86-64 and AArch64 Compilers; see [OBJECT_FILES.md](OBJECT_FILES.md).
+  x86-64 and AArch64 Compilers; see [[OBJECT_FILES]].
 
 ## Remaining, by priority
 
@@ -58,11 +65,11 @@ Done and merged:
 | x86-64 64-bit operands and immediates (8/16/32-bit sizes, RIP-relative, extension rules) | [TODO-ARCHES.md §5](../TODO-ARCHES.md#5-x86-64-64-bit-operands-and-immediates) |
 | x86-64 SIMD (SSE..SSE4.2, AVX, AVX2/FMA, AVX-512, AVX10) | [TODO-ARCHES.md §6](../TODO-ARCHES.md#6-x86-64-simd) |
 | x86 30-bit immediates | [TODO-ARCHES.md §7](../TODO-ARCHES.md#7-x86-30-bit-immediates) |
-| Builder | [below, §1](#1-builder) |
-| Compiler | [below, §2](#2-compiler) |
-| Register allocator | [below, §3](#3-register-allocator) |
-| Float and vector lowering | [FLOAT_LOWERING.md](FLOAT_LOWERING.md) |
-| Gaps compared with AsmJit | [ARCHITECTURE.md](ARCHITECTURE.md#gaps-compared-with-asmjit) |
+| Builder | [[#1. Builder\|below, §1]] |
+| Compiler | [[#2. Compiler\|below, §2]] |
+| Register allocator | [[#3. Register allocator\|below, §3]] |
+| Float and vector lowering | [[FLOAT_LOWERING]] |
+| Gaps compared with AsmJit | [[ARCHITECTURE#Gaps compared with AsmJit\|ARCHITECTURE.md]] |
 
 ---
 
@@ -97,7 +104,7 @@ Builder.
 - IR: values in virtual registers (mutable, with optional SSA block parameters that are lowered to
   copies on edges), basic blocks, three-address instructions, `i64`, `f32`/`f64` and 128-bit vector
   types, a text parser, verifier, printer and a reference interpreter (the oracle for tests). The
-  object-code extensions (frame slots, symbols, typed signatures) are in [OBJECT_FILES.md](OBJECT_FILES.md).
+  object-code extensions (frame slots, symbols, typed signatures) are in [[OBJECT_FILES]].
 - Lowering: shifts, signed division, stack-passed parameters and call arguments (up to 64),
   immediate and spilled-operand memory folding, calls to absolute addresses, only-used callee-saved
   registers in the prolog and epilog. Calling conventions: SysV and Win64 (x86-64), AAPCS64,

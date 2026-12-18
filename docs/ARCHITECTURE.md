@@ -1,3 +1,10 @@
+---
+title: zjit architecture vs AsmJit
+tags:
+  - zjit
+  - architecture
+---
+
 # zjit architecture vs AsmJit
 
 Reference: AsmJit `0464e1c` (2026-10-16), read-only clone in `third_party/asmjit` (~115k lines C++,
@@ -34,9 +41,9 @@ Zig API names are members of the `pyrlyn_jit` module (`src/pyrlyn_jit.zig`).
 | x86 (32-bit) | `x86/assembler.zig`: typed API over the shared GP encoder in 32-bit mode | done (GP forms and `vinst`) |
 | RISC-V | `riscv/assembler.zig`: RV64IMA, F/D, C, RV32 (`Assembler32`) | no AsmJit equivalent |
 | `BaseBuilder` | `core/builder.zig: BuilderT(Instr)` plus `x86_64`, `aarch64`, `x86`, `riscv` builders | done: node list, cursor, labels, align/embed/comment, passes `removeDeadCode`, `removeJumpsToNext`, `shortenBranches` (x86-64), text formatter |
-| `BaseCompiler` + RA pass | `core/ir.zig` (IR), `*/compiler.zig`, `core/regalloc.zig`, `core/reg_classes.zig` | done for x86-64, AArch64, x86 and RV64; see [ROADMAP.md](ROADMAP.md) and [FLOAT_LOWERING.md](FLOAT_LOWERING.md). Not an AsmJit-style API: the input is a text/Zig IR, not virtual registers on a Builder |
-| (none; `ujit` is the nearest) | `core/opt/` IR optimizer, `core/engine.zig` tiered engine | zjit only: [OPTIMIZER.md](OPTIMIZER.md) |
-| Instruction DB + tablegen | `tools/gen_tables.zig` generates `x86_64/{gp,vec}_table.zig` and `aarch64/a64_table.zig` from LLVM `.td`; `scripts/gen_isa_tables.py` generates the validation tables `isa.zig` from AsmJit's DB | done: [llvm-tables.md](llvm-tables.md) |
+| `BaseCompiler` + RA pass | `core/ir.zig` (IR), `*/compiler.zig`, `core/regalloc.zig`, `core/reg_classes.zig` | done for x86-64, AArch64, x86 and RV64; see [[ROADMAP]] and [[FLOAT_LOWERING]]. Not an AsmJit-style API: the input is a text/Zig IR, not virtual registers on a Builder |
+| (none; `ujit` is the nearest) | `core/opt/` IR optimizer, `core/engine.zig` tiered engine | zjit only: [[OPTIMIZER]] |
+| Instruction DB + tablegen | `tools/gen_tables.zig` generates `x86_64/{gp,vec}_table.zig` and `aarch64/a64_table.zig` from LLVM `.td`; `scripts/gen_isa_tables.py` generates the validation tables `isa.zig` from AsmJit's DB | done: [[llvm-tables]] |
 | `JitRuntime`/`VirtMem` | `core/jit_runtime.zig` (`MAP_JIT` + `pthread_jit_write_protect_np` on Apple arm64; RW to RX `mprotect` elsewhere; VirtualAlloc on Windows) | bounded cache of eight released single-page mappings, opt-in dual mapping (`addDual`: mach_vm_remap / memfd) |
 | `JitAllocator` (pooled) | `core/jit_pool.zig` (`JitPool.Pool`; C: `pjit_pool_*`) | functions appended into shared 256 KiB chunks (16-byte aligned), chunk unmapped when its last function is released; not thread-safe, no hole reuse inside a chunk |
 | `DiagnosticOptions::kValidateAssembler` | `Options.validate` (comptime) plus ISA-form and CPU-feature checks | done |
@@ -61,14 +68,14 @@ one-pointer struct, each method is a direct encoder that writes one instruction 
 - **AArch64, generated**: `aarch64/a64.zig` `emit` over the table generated from LLVM's AArch64 description (base instructions, NEON, SVE and SME forms). The module does not export it as a Zig API; it is used by the C ABI (`pjit_a64_emit`, by mnemonic), by the AArch64 Compiler's immediate helpers and by the tests. `aarch64/neon.zig` and `x86_64/simd.zig` are small hand-written SIMD layers that only the tests use.
 - **RISC-V**: RV64I, M, A, F/D and C, RV32, pseudo-instructions (`li`, `la`, far calls and jumps).
 
-Details and gaps: [LIMITATIONS.md](LIMITATIONS.md).
+Details and gaps: [[LIMITATIONS]].
 
 ## Gaps compared with AsmJit
 - No `ConstPool` and no PAuth support.
 - No COFF object files (ELF64 and Mach-O 64 only) and no base-address or multi-section API for JIT code.
 - The Compilers take an IR, not virtual registers on a Builder, and have no AsmJit-style `FuncFrame` API.
 - No AArch32 backend, and no MIPS, PowerPC64, LoongArch64 or Wasm (see [TODO-ARCHES.md](../TODO-ARCHES.md)).
-- Register allocator: no lifetime holes, edge move resolution, loop-depth spill weights or two-address hints yet ([ROADMAP.md](ROADMAP.md)).
+- Register allocator: no lifetime holes, edge move resolution, loop-depth spill weights or two-address hints yet ([[ROADMAP]]).
 
 ## Safety layer (validation + hooks)
 
@@ -148,7 +155,7 @@ Measured on the benchmark, not by rule:
 
 ## Generated vector encoder (`src/x86_64/vec.zig`)
 
-- Covers every non-GP x86 form of LLVM's X86 description (`vec_table.zig`): SSE to SSE4.2, AVX/AVX2/FMA/F16C, AVX-512 (all subsets), AVX10.2, MMX/3DNow!, x87, mask operations, AMX, crypto and system instructions. See [llvm-tables.md](llvm-tables.md).
+- Covers every non-GP x86 form of LLVM's X86 description (`vec_table.zig`): SSE to SSE4.2, AVX/AVX2/FMA/F16C, AVX-512 (all subsets), AVX10.2, MMX/3DNow!, x87, mask operations, AMX, crypto and system instructions. See [[llvm-tables]].
 - Implements legacy, VEX, XOP and EVEX encodings, including opmasks (`{k}`, `{z}`), embedded broadcast, `{er}` rounding, `{sae}`, compressed disp8*N and VSIB.
 - Form selection follows AsmJit: the first matching legacy or VEX form wins; EVEX is used when the operands need it (zmm, registers 16..31, opmask, broadcast, rounding or SAE) or when `.evex = true` is set.
 - Entry points: `Assembler.vinst(mnemonic, operands, extra)` (hooks, validation and CPU checks) on `x86_64` and `x86`, or `vec.emit(&buf, ...)` on a raw `CodeBuffer`.

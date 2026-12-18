@@ -158,6 +158,7 @@ Install, pkg-config, CMake (`add_subdirectory`, FetchContent, CPM, `find_package
 
 ## Documentation
 
+- [docs/Home.md](docs/Home.md): index of all documentation (the repository is an Obsidian vault).
 - [docs/BUILDING.md](docs/BUILDING.md): building, tests, install, pkg-config and CMake.
 - [docs/API.md](docs/API.md): core, x86-64, AArch64 and C/C++/Rust API; [docs/c-api.md](docs/c-api.md): C ABI reference.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): layers, comparison with AsmJit, build-time selection.

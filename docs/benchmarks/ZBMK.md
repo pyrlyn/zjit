@@ -1,9 +1,16 @@
+---
+title: Running the zjit benchmarks with zbmk
+tags:
+  - zjit
+  - guide
+---
+
 # Running the zjit benchmarks with zbmk
 
 The published charts at the top of the [README](../../README.md) still come from
 [`scripts/bench_asmjit.py`](../../scripts/bench_asmjit.py) and
 [`scripts/bench_charts.py`](../../scripts/bench_charts.py), measured in the environment
-described in [ENVIRONMENT.md](ENVIRONMENT.md). This document is the **zbmk** path:
+described in [[ENVIRONMENT]]. This document is the **zbmk** path:
 the same two harnesses (`zig-out/bin/bench_x86_64` and `bench/asmjit_bench`) are
 run by [zbmk](https://github.com/pyrlyn/zbmk) and the JSON report is drawn by
 [pyrlyn-charts](https://github.com/pyrlyn/benchcharts).

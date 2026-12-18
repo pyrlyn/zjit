@@ -1,3 +1,10 @@
+---
+title: Benchmark environment
+tags:
+  - zjit
+  - reference
+---
+
 # Benchmark environment
 
 The numbers in [results.json](results.json) and the six README charts were
