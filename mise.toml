@@ -1,4 +1,4 @@
-min_version = "2026.11.14"
+min_version = "2026.12.9"
 
 [tools]
 zig = "0.17.0"
