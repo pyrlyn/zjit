@@ -294,7 +294,9 @@ pub fn AssemblerT(comptime opts: Options) type {
             try a.buf.ensure(4);
             const at = a.buf.offset();
             if (a.buf.labelOffset(l)) |t| {
-                const words: i64 = @divExact(@as(i64, t) - at, 4);
+                const disp: i64 = @as(i64, t) - at;
+                if (@mod(disp, 4) != 0) return error.DisplacementOutOfRange;
+                const words: i64 = @divExact(disp, 4);
                 // Always on: a backward branch out of range is an error, never truncated.
                 const lim: i64 = if (kind == .a64_imm26) 1 << 25 else 1 << 18;
                 if (words < -lim or words >= lim) return error.DisplacementOutOfRange;
@@ -632,4 +634,15 @@ test "a64 data processing operand checks" {
     try std.testing.expectError(error.InvalidOperand, a.and_(.zr_sp, .x1, .x2));
     try std.testing.expectError(error.InvalidOperand, a.cset(.x0, .al));
     try std.testing.expectEqual(@as(usize, 0), cb.len);
+}
+
+test "a64 backward branch to unaligned label returns DisplacementOutOfRange" {
+    var cb = CodeBuffer.init(std.testing.allocator);
+    defer cb.deinit();
+    const a = AssemblerT(.{ .validate = true }).init(&cb);
+    const l = try a.newLabel();
+    try a.bind(l);
+    try cb.emitBytes(&.{0x00});
+    try std.testing.expectError(error.DisplacementOutOfRange, a.b(l));
+    try std.testing.expectError(error.DisplacementOutOfRange, a.bcond(.eq, l));
 }
