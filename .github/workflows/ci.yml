@@ -1,21 +1,45 @@
+# Order: the formatter check, then Linux, then Windows, macOS and SonarCloud (sonarcloud.yml). A
+# failed job stops the rest.
+# A pull request starts CI once, when it is opened or marked ready for review; drafts and later
+# pushes start nothing. Comment `/ci` or `run ci` on the pull request to run it for the last commit
+# (ci-command.yml). GitHub does not count such a run on the pull request, so `manual-result` copies
+# its result to the commit. benchmark-charts.yml follows the same rules in a run of its own, because
+# it starts only when the charts change.
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, reopened, ready_for_review]
   workflow_dispatch:
 
+# A pull request and the manual runs on its branch share a group, so a new run replaces the old one.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.event_name == 'push' && github.ref || github.event.pull_request.head.label || format('{0}:{1}', github.repository_owner, github.ref_name) }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
+  fmt:
+    name: fmt
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: "2026.12.9"
+      - run: zig build fmt-check
+
   linux:
     name: test (ubuntu-latest)
+    needs: fmt
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -27,7 +51,6 @@ jobs:
         with:
           version: "2026.12.9"
       - run: zig version
-      - run: zig build fmt-check
       - run: zig build test --summary all
       - run: zig build test-x86-32 --summary all
       - run: zig build test-capi -Dtarget=x86-linux-musl --summary all
@@ -67,3 +90,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
+
+  sonar:
+    needs: linux
+    # SonarCloud analyses pull requests to main only.
+    if: github.event_name != 'pull_request' || github.base_ref == 'main'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sonarcloud.yml
+    secrets:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+  manual-result:
+    name: manual result
+    needs: [fmt, linux, test, sonar]
+    if: always() && github.event_name == 'workflow_dispatch'
+    permissions:
+      statuses: write
+    uses: pyrlyn/ci/.github/workflows/ci-report.yml@6ef9d2e4bb1b1e1bcd3b33fad962d0de7e29d106
+    with:
+      needs: ${{ toJSON(needs) }}
