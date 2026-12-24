@@ -1,0 +1,27 @@
+# Comment `/ci`, `run ci` or `запусти ci` on a pull request to run ci.yml and benchmark-charts.yml for its last commit.
+# Needs write access to the repository. GitHub starts this workflow from the default branch.
+name: CI command
+
+on:
+  # The shared workflow checks the author's access and never runs code of the pull request.
+  # jactionlint ignore=dangerous-triggers
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+# One group per comment, so that a later comment never drops the command.
+concurrency:
+  group: ci-command-${{ github.event.comment.id }}
+  cancel-in-progress: true
+
+jobs:
+  command:
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: write
+      statuses: write
+    uses: pyrlyn/ci/.github/workflows/ci-command.yml@6ef9d2e4bb1b1e1bcd3b33fad962d0de7e29d106
+    with:
+      workflows: "ci.yml benchmark-charts.yml"

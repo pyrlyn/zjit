@@ -1,6 +1,8 @@
 # Contributing
 
-- Every change goes through a pull request; CI runs Linux first, then Windows and macOS.
+- Every change goes through a pull request; CI checks the formatting, then runs Linux, then
+  Windows, macOS and SonarCloud. It starts once, when the pull request is opened or marked ready for
+  review. Comment `/ci` or `run ci` on the pull request to run it for the last commit.
 - Toolchain: Zig 0.17.0 from `mise.toml`.
 - Tests: `zig build test` (add `-Dasmjit-tests=true` for the AsmJit-ported tests).
 
