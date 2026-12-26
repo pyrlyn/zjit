@@ -2,7 +2,8 @@ name: Benchmark charts
 
 # Regenerates the benchmark SVG charts with pyrlyn-charts (https://github.com/pyrlyn/benchcharts) from
 # the committed data and fails if they differ from the committed SVGs. PNGs are not compared: their
-# pixels depend on the renderer and the installed fonts.
+# pixels depend on the renderer and the installed fonts. A pull request starts it once and a `/ci`
+# comment starts it again, like ci.yml; it is separate because of its path filter.
 
 on:
   push:
@@ -13,6 +14,7 @@ on:
       - "scripts/requirements-charts.txt"
       - ".github/workflows/benchmark-charts.yml"
   pull_request:
+    types: [opened, reopened, ready_for_review]
     paths:
       - "docs/benchmarks/**"
       - "scripts/bench_charts.py"
@@ -24,13 +26,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: benchmark-charts-${{ github.event_name == 'push' && github.ref || github.event.pull_request.head.label || format('{0}:{1}', github.repository_owner, github.ref_name) }}
   cancel-in-progress: true
 
 jobs:
   charts:
     name: charts (regenerate and compare)
-    runs-on: ubuntu-24.04
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,3 +50,13 @@ jobs:
         run: |
           git status --short
           git diff --exit-code --stat -- '*.svg'
+
+  manual-result:
+    name: manual result
+    needs: [charts]
+    if: always() && github.event_name == 'workflow_dispatch'
+    permissions:
+      statuses: write
+    uses: pyrlyn/ci/.github/workflows/ci-report.yml@6ef9d2e4bb1b1e1bcd3b33fad962d0de7e29d106
+    with:
+      needs: ${{ toJSON(needs) }}

@@ -7,9 +7,9 @@ publish = false
 [dependencies]
 cranelift-codegen = "0.138"
 cranelift-frontend = "0.138"
-cranelift-module = "0.137"
+cranelift-module = "0.138"
 cranelift-jit = "0.138"
-cranelift-native = "0.137"
+cranelift-native = "0.138"
 
 [profile.release]
 opt-level = 3

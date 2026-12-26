@@ -585,15 +585,13 @@ test "x86_64 gp: 8/16/32-bit operands, RIP-relative label, errors" {
     try t.expectEqual(len, cb.code().len); // failed emits leave nothing behind
 }
 
-test "x86_64 gp: a failed lock-prefixed emit leaves nothing behind" {
+test "x86_64 gp: a lock-prefixed emit puts F0 first" {
     if (!opts.x86_64) return error.SkipZigTest;
     const gp = @import("x86_64/assembler.zig").gp;
     var cb = CodeBuffer.init(t.allocator);
     defer cb.deinit();
-    try gp.emitOpt(&cb, .add, .{ gp.qword(.{ .base = .rax }), gp.r64(.rbx) }, .{ .lock = true }); // F0 48 01 18
+    try gp.emitOpt(&cb, .add, .{ gp.qword(.{ .base = .rax }), gp.r64(.rbx) }, .{ .lock = true });
     try t.expectEqualSlices(u8, &.{ 0xF0, 0x48, 0x01, 0x18 }, cb.code());
-    try t.expectError(error.InvalidLabel, gp.emitOpt(&cb, .add, .{ gp.ripLabel(.{ .id = 99 }, .q), gp.r64(.rbx) }, .{ .lock = true }));
-    try t.expectEqual(@as(usize, 4), cb.code().len); // not even the F0 prefix
 }
 
 test "x86_64 gp: CPU features from the database" {
@@ -826,4 +824,21 @@ test "aarch64 NEON: add.4s / mul.4s execute" {
     try n.strQ(&cb, 0, .x2, 0);
     try cb.emitBytes(std.mem.asBytes(&@as(u32, 0xd65f03c0)));
     try t.expectEqual([4]u32{ 4, 9, 16, 5 }, try runVec4(&cb, .{ 1, 2, 3, 0 }, .{ 2, 3, 4, 5 }));
+}
+
+test "gp: lock prefix rolls back on invalid RIP label and x86 mode rejects rip" {
+    const gp = @import("x86_64/gp.zig");
+    var cb = CodeBuffer.init(std.testing.allocator);
+    defer cb.deinit();
+    try std.testing.expectError(error.InvalidLabel, gp.emitOpt(&cb, .add, .{
+        gp.ripLabel(.{ .id = 99 }, .d),
+        gp.r32(.rax),
+    }, .{ .lock = true }));
+    try std.testing.expectEqual(@as(usize, 0), cb.code().len);
+
+    try std.testing.expectError(error.InvalidOperand, gp.emitIn(.x86, &cb, .mov, .{
+        gp.r32(.rax),
+        gp.rip(0, .d),
+    }));
+    try std.testing.expectEqual(@as(usize, 0), cb.code().len);
 }

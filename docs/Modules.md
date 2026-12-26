@@ -172,21 +172,19 @@ Commands and build options are in [[BUILDING]] and the root [README.md](../READM
 
 ### What CI runs
 
-[.github/workflows/ci.yml](../.github/workflows/ci.yml) runs on pushes to `main` and on pull
-requests, with Zig installed through mise. The Linux job runs first:
+[.github/workflows/ci.yml](../.github/workflows/ci.yml) is the source of truth for the exact steps.
+It runs on pushes to `main`, once when a pull request is opened, reopened or marked ready for
+review (drafts and later pushes start nothing), and on demand by a `/ci` or `run ci` comment
+([ci-command.yml](../.github/workflows/ci-command.yml)). A failed job stops the rest. In order:
 
-```sh
-zig build fmt-check
-zig build test --summary all
-zig build test-x86-32 --summary all
-zig build test-capi -Dtarget=x86-linux-musl --summary all
-zig build lib -Dx86-features=sse4_2,popcnt,avx2
-zig build test-riscv64 -fqemu --summary all
-zig build test-bc2jit e2e-bc2jit -Dtarget=riscv64-linux-musl -fqemu --summary all
-```
+1. `fmt`: `zig build fmt-check`.
+2. Linux: the unit tests, the 32-bit x86 tests, the C ABI tests on x86, a build with a restricted
+   x86 feature set, and the RISC-V and bc2jit tests under `qemu-user`.
+3. After Linux passes: `zig build test` on Windows and macOS, and the SonarCloud analysis
+   ([sonarcloud.yml](../.github/workflows/sonarcloud.yml)).
 
-The RISC-V steps run under `qemu-user`. When the Linux job passes, Windows and macOS each run
-`zig build test --summary all`.
+[benchmark-charts.yml](../.github/workflows/benchmark-charts.yml) is a separate run that starts only
+when the chart inputs change.
 
 ## Examples and packaging
 

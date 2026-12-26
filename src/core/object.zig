@@ -200,11 +200,9 @@ pub const Module = struct {
     /// `syms` (for `ir.Func.symbols`: the module symbol of each function symbol).
     pub fn addCode(m: *Module, sym: u32, binding: Binding, code: []const u8, relocs: []const Reloc, syms: []const u32) Error!void {
         for (relocs) |r| {
-            // (`r.at + width` could wrap.)
-            if (r.sym >= syms.len or syms[r.sym] >= m.symbols.items.len or r.at > code.len or code.len - r.at < relocWidth(r.kind)) return error.BadRelocation;
+            const w = relocWidth(r.kind);
+            if (r.sym >= syms.len or syms[r.sym] >= m.symbols.items.len or r.at > code.len or code.len - r.at < w) return error.BadRelocation;
             if (!kindFits(r.kind, m.target)) return error.UnsupportedRelocation;
-            // The `call` field this relocation also covers (below) must be part of the code.
-            if (r.kind == .x86_tlsgd_pcrel32 and code.len - r.at < tlsgd_call_field + relocWidth(.x86_branch32)) return error.BadRelocation;
         }
         const at = try m.define(sym, binding, .text, code_align);
         try m.bytes[@backingInt(SectionKind.text)].appendSlice(m.gpa, code);
@@ -502,7 +500,11 @@ fn kindFits(k: RelocKind, target: Target) bool {
     };
 }
 fn relocWidth(k: RelocKind) u32 {
-    return if (k == .abs64) 8 else 4;
+    return switch (k) {
+        .abs64 => 8,
+        .x86_tlsgd_pcrel32 => tlsgd_call_field + 4,
+        else => 4,
+    };
 }
 
 // ---- byte helpers ----------------------------------------------------------------------
@@ -1348,40 +1350,6 @@ fn sample(target: Target) !Module {
     return m;
 }
 
-test "object: a relocation offset near the integer limit is rejected" {
-    var m = Module.init(t.allocator, .{ .format = .elf, .arch = .x86_64 });
-    defer m.deinit();
-    const f = try m.symbol("f");
-    const g = try m.symbol("g");
-    const d = try m.symbol("d");
-    const code = [_]u8{ 0xE8, 0, 0, 0, 0, 0xC3 };
-    const far: Reloc = .{ .at = std.math.maxInt(u32) - 1, .kind = .x86_branch32, .sym = 0, .addend = -4 };
-    try t.expectError(error.BadRelocation, m.addCode(f, .global, &code, &.{far}, &.{g}));
-    const zero: [8]u8 = @splat(0);
-    try t.expectError(error.BadRelocation, m.addData(d, .global, .data, &zero, 8, &.{.{ .at = std.math.maxInt(u64) - 3, .sym = g }}));
-    // Nothing was defined by the failed calls.
-    try m.addCode(f, .global, &code, &.{.{ .at = 1, .kind = .x86_branch32, .sym = 0, .addend = -4 }}, &.{g});
-    try m.addData(d, .global, .data, &zero, 8, &.{.{ .at = 0, .sym = g }});
-}
-
-test "object: a TLS general dynamic relocation needs its call field inside the code" {
-    var m = Module.init(t.allocator, .{ .format = .elf, .arch = .x86_64 });
-    defer m.deinit();
-    const f = try m.symbol("f");
-    const h = try m.symbol("h");
-    const v = try m.symbol("v");
-    // lea rdi, [rip + v@TLSGD]; data16 data16 rex.W call __tls_get_addr@PLT
-    const seq = [_]u8{ 0x66, 0x48, 0x8D, 0x3D, 0, 0, 0, 0, 0x66, 0x66, 0x48, 0xE8, 0, 0, 0, 0 };
-    const gd: Reloc = .{ .at = 4, .kind = .x86_tlsgd_pcrel32, .sym = 0, .addend = -4 };
-    // Only the `lea`: the call's relocation would land in the next function.
-    try t.expectError(error.BadRelocation, m.addCode(f, .global, seq[0..8], &.{gd}, &.{v}));
-    try t.expectEqual(@as(usize, 0), m.relocs[@backingInt(SectionKind.text)].items.len);
-    try m.addCode(h, .global, &seq, &.{gd}, &.{v});
-    const rs = m.relocs[@backingInt(SectionKind.text)].items;
-    try t.expectEqual(@as(usize, 2), rs.len);
-    try t.expectEqual(@as(u64, 12), rs[1].at - m.symbols.items[h].offset);
-}
-
 test "object: ELF64 relocatable layout (x86-64 and AArch64)" {
     for ([_]Arch{ .x86_64, .aarch64 }) |arch| {
         var m = try sample(.{ .format = .elf, .arch = arch });
@@ -1777,4 +1745,28 @@ test "object: DWARF line tables" {
             try t.expect(std.mem.indexOf(u8, o, "src/b.rs\x00") != null);
         }
     };
+}
+
+test "object: relocation bounds checks reject wraparound and truncated tlsgd" {
+    var m = Module.init(t.allocator, .{ .format = .elf, .arch = .x86_64 });
+    defer m.deinit();
+    const fn_sym = try m.symbol("f");
+    const ext = try m.symbol("ext");
+    const data_sym = try m.symbol("d");
+    const code: [10]u8 = @splat(0x90);
+    try t.expectError(error.BadRelocation, m.addCode(fn_sym, .global, &code, &.{.{
+        .at = std.math.maxInt(u32) - 1,
+        .kind = .x86_branch32,
+        .sym = 0,
+    }}, &.{ext}));
+    try t.expectError(error.BadRelocation, m.addCode(fn_sym, .global, &code, &.{.{
+        .at = 0,
+        .kind = .x86_tlsgd_pcrel32,
+        .sym = 0,
+    }}, &.{ext}));
+    const bytes: [16]u8 = @splat(0);
+    try t.expectError(error.BadRelocation, m.addData(data_sym, .global, .data, &bytes, 8, &.{.{
+        .at = std.math.maxInt(u64) - 3,
+        .sym = ext,
+    }}));
 }

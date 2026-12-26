@@ -377,6 +377,7 @@ pub fn encodeFormIn(comptime cm: CpuMode, f: Form, ops: []const Op, out: *Buf) E
                 out.u8_(mod | r | rm);
                 if (mod == 0x40) out.int(m.disp, 1) else if (mod == 0x80) out.int(m.disp, 2);
             } else if (m.rip) {
+                if (cm == .x86) return error.InvalidOperand;
                 out.u8_(r | 5);
                 rip_at = out.n;
                 out.int(m.disp, 4);
@@ -526,6 +527,7 @@ fn emitAliased(comptime cm: CpuMode, buf: *CodeBuffer, forms: []const Form, ops:
 }
 
 fn emitExact(comptime cm: CpuMode, buf: *CodeBuffer, forms: []const Form, ops: []const Op) Error!void {
+    if (cm == .x86) for (ops) |o| if (o == .mem and o.mem.rip) return error.InvalidOperand;
     var best: ?Buf = null;
     var best_rip: ?u8 = null;
     var best_imm: u8 = 0;
@@ -550,23 +552,24 @@ fn emitExact(comptime cm: CpuMode, buf: *CodeBuffer, forms: []const Form, ops: [
         b.b[0] = 0x90;
         b.n = 1;
     }
+    if (best_rip != null) for (ops) |o| switch (o) {
+        .mem => |m| if (m.label) |l| if (!buf.isValidLabel(l)) return error.InvalidLabel,
+        else => {},
+    };
     try buf.ensure(17);
-    // A failure below (invalid label, no memory for the fixup) removes the prefix too.
-    const first = buf.len;
-    errdefer buf.len = first;
+    const before = buf.len;
     if (cur_opt.lock) buf.put8(0xF0);
     const start = buf.offset();
-    for (b.b[0..b.n]) |x| buf.put8(x);
     if (best_rip) |at| for (ops) |o| switch (o) {
         .mem => |m| if (m.label) |l| {
-            if (!buf.isValidLabel(l)) {
-                buf.len = start;
-                return error.InvalidLabel;
-            }
-            try buf.addFixup(.{ .at = start + at, .base = start + b.n, .label = l.id, .kind = .rel32 });
+            buf.addFixup(.{ .at = start + at, .base = start + b.n, .label = l.id, .kind = .rel32 }) catch |e| {
+                buf.len = before;
+                return e;
+            };
         },
         else => {},
     };
+    for (b.b[0..b.n]) |x| buf.put8(x);
 }
 
 // ---- x86-64 entry points (`*In(.x64, ...)`) ----

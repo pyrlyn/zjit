@@ -109,9 +109,9 @@ pub const Pool = struct {
     }
 
     fn newChunk(p: *Pool, min: usize) Error!u32 {
-        const want = @max(min, p.opts.chunk_size);
-        if (want > std.math.maxInt(isize) - page) return error.MapFailed; // rounding up would overflow
-        const size = std.mem.alignForward(usize, want, page);
+        const req = @max(min, p.opts.chunk_size);
+        if (req > std.math.maxInt(isize) - page) return error.MapFailed;
+        const size = std.mem.alignForward(usize, req, page);
         var ch: Chunk = undefined;
         switch (p.mode) {
             .dual => if (rt.dual_mapping_supported) {
@@ -125,7 +125,10 @@ pub const Pool = struct {
                     mem = @as([*]align(4096) u8, @ptrCast(@alignCast(q)))[0..size];
                     rt.fillTrap(mem);
                     var old: u32 = 0;
-                    if (VirtualProtect(q, size, PAGE_EXECUTE_READ, &old) == 0) return error.ProtectFailed;
+                    if (VirtualProtect(q, size, PAGE_EXECUTE_READ, &old) == 0) {
+                        _ = VirtualFree(q, 0, MEM_RELEASE);
+                        return error.ProtectFailed;
+                    }
                 } else {
                     const flags: c_int = MAP_PRIVATE | MAP_ANON | (if (p.mode == .map_jit) @as(c_int, MAP_JIT) else @as(c_int, 0));
                     const prot: c_int = if (p.mode == .map_jit) @as(c_int, PROT_READ | PROT_WRITE | PROT_EXEC) else @as(c_int, PROT_READ | PROT_WRITE);
@@ -147,16 +150,17 @@ pub const Pool = struct {
                 ch = .{ .rx = mem, .rw = mem };
             },
         }
-        p.mapped += size;
         // Reuse a released slot.
         for (p.chunks.items, 0..) |c, i| if (c == null) {
             p.chunks.items[i] = ch;
+            p.mapped += size;
             return @intCast(i);
         };
         p.chunks.append(p.gpa, ch) catch |e| {
             unmapChunk(p.mode, ch);
             return e;
         };
+        p.mapped += size;
         return @intCast(p.chunks.items.len - 1);
     }
 
@@ -176,7 +180,7 @@ pub const Pool = struct {
         if (p.cur) |c| {
             const ch = p.chunks.items[c].?;
             const o = std.mem.alignForward(usize, ch.used, p.opts.alignment);
-            if (o + n <= ch.rx.len) {
+            if (o <= ch.rx.len and n <= ch.rx.len - o) {
                 ci = c;
                 off = o;
             }
@@ -195,6 +199,7 @@ pub const Pool = struct {
     }
 
     fn write(mode: Mode, ch: *Chunk, off: usize, code: []const u8) Error!void {
+        if (code.len == 0) return;
         const dst_rx = ch.rx[off..][0..code.len];
         switch (mode) {
             .map_jit => if (use_map_jit) {
@@ -285,14 +290,6 @@ test "jit pool: many functions share one chunk, all callable, release and reuse"
     p.release(g);
 }
 
-test "jit pool: a chunk size that cannot be mapped is an error" {
-    // `pjit_pool_new` passes the caller's size through: rounding it up must not overflow.
-    var p = Pool.init(t.allocator, .{ .chunk_size = std.math.maxInt(usize) });
-    defer p.deinit();
-    try t.expectError(error.MapFailed, p.addBytes(&.{0}));
-    try t.expectEqual(@as(usize, 0), p.mapped);
-}
-
 test "jit pool: function larger than a chunk gets its own chunk" {
     const arch = builtin.cpu.arch;
     if (arch != .aarch64 and arch != .x86_64) return error.SkipZigTest;
@@ -319,4 +316,17 @@ test "jit pool: function larger than a chunk gets its own chunk" {
     try t.expectEqual(@as(usize, 16384 + 49152), p.mapped);
     p.release(f);
     try t.expectEqual(@as(usize, 16384), p.mapped);
+}
+
+test "pool: OOM on chunk append does not leak mapped stats and oversized chunk fails cleanly" {
+    var failing = std.testing.FailingAllocator.init(t.allocator, .{ .fail_index = 0 });
+    var p = Pool.init(failing.allocator(), .{ .chunk_size = 16384 });
+    defer p.deinit();
+    try t.expectError(error.OutOfMemory, p.addBytes(&.{0x00}));
+    try t.expectEqual(@as(usize, 0), p.mapped);
+
+    var p_huge = Pool.init(t.allocator, .{ .chunk_size = std.math.maxInt(usize) });
+    defer p_huge.deinit();
+    try t.expectError(error.MapFailed, p_huge.addBytes(&.{0x00}));
+    try t.expectEqual(@as(usize, 0), p_huge.mapped);
 }

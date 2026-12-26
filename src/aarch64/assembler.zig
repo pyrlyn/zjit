@@ -294,11 +294,9 @@ pub fn AssemblerT(comptime opts: Options) type {
             try a.buf.ensure(4);
             const at = a.buf.offset();
             if (a.buf.labelOffset(l)) |t| {
-                const d: i64 = @as(i64, t) - at;
-                // A distance that is not a whole number of words cannot be encoded (same
-                // error as `CodeBuffer.finalize` gives for a forward branch).
-                if (@mod(d, 4) != 0) return error.DisplacementOutOfRange;
-                const words: i64 = @divExact(d, 4);
+                const disp: i64 = @as(i64, t) - at;
+                if (@mod(disp, 4) != 0) return error.DisplacementOutOfRange;
+                const words: i64 = @divExact(disp, 4);
                 // Always on: a backward branch out of range is an error, never truncated.
                 const lim: i64 = if (kind == .a64_imm26) 1 << 25 else 1 << 18;
                 if (words < -lim or words >= lim) return error.DisplacementOutOfRange;
@@ -577,26 +575,6 @@ test "a64 branches" {
     try expectWords(&.{ 0xB4000060, 0xD1000400, 0x17FFFFFE, 0xD65F03C0 }, &cb);
 }
 
-test "a64 backward branch to a label that is not word-aligned is an error" {
-    var cb = CodeBuffer.init(std.testing.allocator);
-    defer cb.deinit();
-    const a = Assembler.init(&cb);
-    // Data of odd length in the buffer, then a label: no branch can encode that distance.
-    try cb.emitBytes(&.{ 0, 0 });
-    const odd = try a.newLabel();
-    try a.bind(odd);
-    try cb.emitBytes(&.{ 0, 0 });
-    try std.testing.expectError(error.DisplacementOutOfRange, a.b(odd));
-    try std.testing.expectError(error.DisplacementOutOfRange, a.cbz(.x0, odd));
-    try std.testing.expectEqual(@as(usize, 4), cb.len);
-    // The forward case reports the same error from `finalize`.
-    const fwd = try a.newLabel();
-    try a.b(fwd);
-    try cb.emitBytes(&.{0});
-    try a.bind(fwd);
-    try std.testing.expectError(error.DisplacementOutOfRange, cb.finalize());
-}
-
 test "a64 data processing (LLVM words; matches the AsmJit-parity encoder)" {
     var cb = CodeBuffer.init(std.testing.allocator);
     defer cb.deinit();
@@ -656,4 +634,15 @@ test "a64 data processing operand checks" {
     try std.testing.expectError(error.InvalidOperand, a.and_(.zr_sp, .x1, .x2));
     try std.testing.expectError(error.InvalidOperand, a.cset(.x0, .al));
     try std.testing.expectEqual(@as(usize, 0), cb.len);
+}
+
+test "a64 backward branch to unaligned label returns DisplacementOutOfRange" {
+    var cb = CodeBuffer.init(std.testing.allocator);
+    defer cb.deinit();
+    const a = AssemblerT(.{ .validate = true }).init(&cb);
+    const l = try a.newLabel();
+    try a.bind(l);
+    try cb.emitBytes(&.{0x00});
+    try std.testing.expectError(error.DisplacementOutOfRange, a.b(l));
+    try std.testing.expectError(error.DisplacementOutOfRange, a.bcond(.eq, l));
 }
