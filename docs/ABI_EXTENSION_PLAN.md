@@ -1,3 +1,10 @@
+---
+title: Additive ABI extensions for external Rust code generation
+tags:
+  - zjit
+  - spec
+---
+
 # Additive ABI extensions for external Rust code generation
 
 The current ZRust consumer can keep its existing scalar IR while requesting two

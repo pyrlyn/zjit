@@ -175,7 +175,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(lib_shared);
     b.installDirectory(.{ .source_dir = b.path("include"), .install_dir = .header, .install_subdir = "" });
     // pkg-config file (zig-out/lib/pkgconfig/pyrlyn-jit.pc); prefix is relocatable via pcfiledir.
-    const pc_version = b.option([]const u8, "version", "Version written to pyrlyn-jit.pc") orelse "0.3.0";
+    const pc_version = b.option([]const u8, "version", "Version written to pyrlyn-jit.pc") orelse package_version;
     const pc = b.addWriteFiles().add("pyrlyn-jit.pc", b.fmt(
         \\prefix=${{pcfiledir}}/../..
         \\libdir=${{prefix}}/lib
@@ -576,6 +576,10 @@ fn addLlvmPaths(b: *std.Build, module: *std.Build.Module, prefix: ?[]const u8) v
 
 const CodegenBackend = enum { native, llvm_orc };
 
+/// The package version (`build.zig.zon`): the default `Version` of pyrlyn-jit.pc, and what the
+/// C ABI reports (`pjit_version`, checked by a test in src/c_api.zig).
+const package_version: []const u8 = @import("build.zig.zon").version;
+
 /// Values of the `pyrlyn_jit_options` module, so that it can be built twice (the llvm-orc test
 /// step differs from the rest of the build only in `llvm` and `codegen_backend`).
 const Config = struct {
@@ -603,6 +607,7 @@ const Config = struct {
         o.addOption([]const u8, "x86_features", c.x86_features);
         o.addOption(bool, "gp_fuzz", c.gp_fuzz);
         o.addOption(bool, "bench_counting", c.bench_counting);
+        o.addOption([]const u8, "package_version", package_version);
         return o;
     }
 };

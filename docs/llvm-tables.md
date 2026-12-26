@@ -1,3 +1,10 @@
+---
+title: Encoder tables from LLVM
+tags:
+  - zjit
+  - reference
+---
+
 # Encoder tables from LLVM
 
 `src/x86_64/gp_table.zig` (x86-64 legacy-encoded general-purpose instructions),

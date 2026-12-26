@@ -136,7 +136,7 @@ Build options (`-D...`):
 | `-Dx86-features=sse4_2,avx2,...` | all | Remove x86-64 forms that need other CPU features (calling them is a compile error) |
 | `-Dbc2jit=` | on | Include the KXBC API and CLI |
 | `-Dllvm-prefix=PREFIX` | off | Optional LLVM backend for bc2jit (shared libLLVM) |
-| `-Dversion=X.Y.Z` | `0.3.0` | Version written to `pyrlyn-jit.pc` |
+| `-Dversion=X.Y.Z` | the `build.zig.zon` version | Version written to `pyrlyn-jit.pc` |
 | `-Dasmjit-tests=true` | off | Also run the tests ported from AsmJit (needs the AsmJit clone from [third_party/THIRD_PARTY.txt](third_party/THIRD_PARTY.txt)) |
 
 More steps (`zig build --help` lists all of them):
@@ -158,6 +158,7 @@ Install, pkg-config, CMake (`add_subdirectory`, FetchContent, CPM, `find_package
 
 ## Documentation
 
+- [docs/Home.md](docs/Home.md): index of all documentation (the repository is an Obsidian vault).
 - [docs/BUILDING.md](docs/BUILDING.md): building, tests, install, pkg-config and CMake.
 - [docs/API.md](docs/API.md): core, x86-64, AArch64 and C/C++/Rust API; [docs/c-api.md](docs/c-api.md): C ABI reference.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): layers, comparison with AsmJit, build-time selection.

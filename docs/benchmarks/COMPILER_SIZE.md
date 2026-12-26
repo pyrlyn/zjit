@@ -1,3 +1,10 @@
+---
+title: IR compiler generated-code size (2026-12-04)
+tags:
+  - zjit
+  - reference
+---
+
 # IR compiler generated-code size (2026-12-04)
 
 This is a separate comparison of ZJIT before and after its IR compiler size

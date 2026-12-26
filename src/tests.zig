@@ -585,6 +585,15 @@ test "x86_64 gp: 8/16/32-bit operands, RIP-relative label, errors" {
     try t.expectEqual(len, cb.code().len); // failed emits leave nothing behind
 }
 
+test "x86_64 gp: a lock-prefixed emit puts F0 first" {
+    if (!opts.x86_64) return error.SkipZigTest;
+    const gp = @import("x86_64/assembler.zig").gp;
+    var cb = CodeBuffer.init(t.allocator);
+    defer cb.deinit();
+    try gp.emitOpt(&cb, .add, .{ gp.qword(.{ .base = .rax }), gp.r64(.rbx) }, .{ .lock = true });
+    try t.expectEqualSlices(u8, &.{ 0xF0, 0x48, 0x01, 0x18 }, cb.code());
+}
+
 test "x86_64 gp: CPU features from the database" {
     if (!opts.x86_64) return error.SkipZigTest;
     const gp = @import("x86_64/assembler.zig").gp;

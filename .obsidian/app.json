@@ -1,0 +1,9 @@
+{
+  "useMarkdownLinks": false,
+  "newLinkFormat": "shortest",
+  "newFileLocation": "folder",
+  "newFileFolderPath": "docs",
+  "attachmentFolderPath": "docs/assets",
+  "alwaysUpdateLinks": true,
+  "userIgnoreFilters": ["zig-out/", ".zig-cache/", "third_party/asmjit/", "bench/out/", "bench/bins/", "bench/asmjit-build/", "bench/build-asmjit/", "bench/zbmk-out/", "zbmk-out/", ".tools/", "build/", "_install/"]
+}
