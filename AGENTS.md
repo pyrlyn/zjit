@@ -34,3 +34,14 @@ notes live in `docs/` and start from `docs/Home.md`.
 - `README.md`, `AGENTS.md`, `CONTRIBUTING.md`, the changelog and the plan files stay plain GitHub
   Markdown.
 - A change that alters behavior a note describes updates that note in the same pull request.
+
+## CI workflows
+
+`.github/workflows/*.yml` are generated from the CUE package in `ci/cue`, which takes the shared
+rules from [pyrlyn/ci](https://github.com/pyrlyn/ci). Edit the CUE, never the YAML:
+
+```bash
+bash ci/cue/gen.sh         # write the workflows
+bash ci/cue/gen.sh check   # fail when they differ
+bash ci/cue/gen.sh update  # take the newest pyrlyn/ci, then write them
+```

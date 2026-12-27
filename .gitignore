@@ -35,3 +35,4 @@ bench/zbmk-out/
 # Obsidian: local workspace state (the vault config .obsidian/app.json is tracked)
 .obsidian/workspace*.json
 .obsidian/cache
+ci/cue/.deps/
