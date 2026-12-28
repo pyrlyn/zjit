@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-cranelift-codegen = "0.138"
+cranelift-codegen = "0.139"
 cranelift-frontend = "0.138"
 cranelift-module = "0.138"
 cranelift-jit = "0.138"
