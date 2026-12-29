@@ -1,5 +1,35 @@
 <h1><picture><source media="(prefers-color-scheme: dark)" srcset="brand/logo-dark.svg"><img src="brand/logo.svg" width="32" height="32" alt="" align="absmiddle"></picture> zjit</h1>
 
+## Installation
+
+The steps below are also in [docs/Status.md](docs/Status.md), which the project site uses.
+
+### Zig package
+
+```sh
+zig fetch --save git+https://github.com/pyrlyn/zjit#v0.4.0
+```
+
+```zig
+// build.zig.zon: .dependencies = .{ .zjit = .{ .url = "git+https://github.com/pyrlyn/zjit#v0.4.0", .hash = "..." } }
+const zjit = b.dependency("zjit", .{ .target = target, .optimize = optimize, .bc2jit = false });
+exe.root_module.addImport("pyrlyn_jit", zjit.module("pyrlyn_jit"));
+```
+
+### C/C++ library
+
+```sh
+git clone --branch v0.4.0 --depth 1 https://github.com/pyrlyn/zjit.git
+cd zjit
+zig build install -Doptimize=ReleaseFast --prefix /opt/zjit
+# lib/libpyrlyn-jit.a, lib/libpyrlyn-jit.{dylib,so}, include/pyrlyn_jit.h, include/pyrlyn_jit.hpp,
+# lib/pkgconfig/pyrlyn-jit.pc
+```
+
+CMake (`add_subdirectory`, FetchContent, CPM, `find_package`) and pkg-config usage:
+[Building](docs/BUILDING.md#using-from-cc-install-pkg-config-cmake-cpm). Use `GIT_TAG v0.4.0` instead of
+`main` to pin the release.
+
 zjit is a machine code generator for Zig 0.17, in the spirit of AsmJit: assemblers for four architectures, an IR compiler with register allocation, an optimizer with a tiered engine, relocatable object files and a stable C ABI. Stdlib only by default. Licensed under Apache 2.0.
 
 ## Benchmarks
