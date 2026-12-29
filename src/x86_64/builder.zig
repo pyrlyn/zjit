@@ -99,6 +99,8 @@ pub const SseImm = enum { pshufd, shufps };
 pub const SseFromInt = enum { cvtsi2ss, cvtsi2sd };
 /// `cvttss2si/cvttsd2si r64, xmm` (truncating; NaN/out of range give minInt(i64)).
 pub const SseToInt = enum { cvttss2si, cvttsd2si };
+/// Vector instructions of the compact table (`Instr.vec`).
+pub const SseVec = @import("sse_ops.zig").Op;
 /// xmm register number (0..15).
 pub const Xmm = u4;
 
@@ -267,9 +269,13 @@ pub const Instr = union(enum) {
     bitCount: struct { BitCount, bool, Gp, Gp } align(1),
     /// `roundss/roundsd xmm, xmm, imm8`.
     round: struct { Round, Xmm, Xmm, u8 } align(1),
+    /// `op reg, rm[, imm8]` and `op reg, m[, imm8]` of the compact SSE table (up to SSE4.2; the immediate of
+    /// an op without one is ignored). Only for callers that checked the CPU, as `round`.
+    vec: struct { SseVec, u4, u4, u8 } align(1),
+    vecM: struct { SseVec, u4, Mem, u8 } align(1),
 
     pub const comment_prefix: []const u8 = ";";
-    pub const special: []const []const u8 = &.{ "aluRR", "aluRM", "aluMR", "aluRI", "shiftRCl", "idivR", "cqo", "jcc", "jmp8", "jmp32", "jcc8", "jcc32", "sseRR", "sseRM", "sseMR", "movqXR", "movqRX", "cvtFromInt", "cvtToInt", "setcc", "movzxB", "sseRMop", "sseRRI", "sseRMI", "movdXR", "movdRX", "movsxd", "shiftRI", "neg", "zero32", "pmulld", "callSym", "tlvSym", "tlsGd", "movGot", "leaSym", "loadN", "storeN", "alu32RR", "alu32RM", "alu32RI", "test32RR", "imul32RR", "imul32RM", "imul32RRI", "lea32", "mov32RI", "shiftI", "shiftCl", "divR", "cdq", "ext", "cmov", "bitCount", "round" };
+    pub const special: []const []const u8 = &.{ "aluRR", "aluRM", "aluMR", "aluRI", "shiftRCl", "idivR", "cqo", "jcc", "jmp8", "jmp32", "jcc8", "jcc32", "sseRR", "sseRM", "sseMR", "movqXR", "movqRX", "cvtFromInt", "cvtToInt", "setcc", "movzxB", "sseRMop", "sseRRI", "sseRMI", "movdXR", "movdRX", "movsxd", "shiftRI", "neg", "zero32", "pmulld", "callSym", "tlvSym", "tlsGd", "movGot", "leaSym", "loadN", "storeN", "alu32RR", "alu32RM", "alu32RI", "test32RR", "imul32RR", "imul32RM", "imul32RRI", "lea32", "mov32RI", "shiftI", "shiftCl", "divR", "cdq", "ext", "cmov", "bitCount", "round", "vec", "vecM" };
     pub fn emitSpecial(a: anytype, i: Instr, labels: []const core.Label) !void {
         switch (i) {
             inline else => |o, tag| try emitSpecialTyped(a, tag, o, labels),
@@ -430,6 +436,8 @@ pub const Instr = union(enum) {
             .round => if (comptime x.build_gate == null or x.build_gate.?.contains(.SSE4_1)) switch (o[0]) {
                 inline else => |op| try a.vinst(@field(vec.Mnemonic, @tagName(op)), .{ vec.xmm(o[1]), vec.xmm(o[2]), o[3] }, .{}),
             } else return error.InvalidOperand,
+            .vec => try a.sse(o[0], o[1], o[2], o[3]),
+            .vecM => try a.sseM(o[0], o[1], o[2], o[3]),
             .jmp8 => try rawBranch(a.buf, &.{0xEB}, true, labels[o[0].id]),
             .jmp32 => try rawBranch(a.buf, &.{0xE9}, false, labels[o[0].id]),
             .jcc8 => try rawBranch(a.buf, &.{0x70 + @as(u8, @backingInt(o[0]))}, true, labels[o[1].id]),
@@ -600,6 +608,15 @@ fn formatInstImpl(gpa: std.mem.Allocator, out: *std.ArrayList(u8), i: Instr) !vo
         .shiftRI => |o| try out.print(gpa, "{s} {s}, {d}", .{ @tagName(o[0]), @tagName(o[1]), o[2] }),
         .neg => |o| try out.print(gpa, "neg {s}", .{@tagName(o[0])}),
         .zero32 => |o| try out.print(gpa, "xor {s}.d, {s}.d", .{ @tagName(o[0]), @tagName(o[0]) }),
+        .vec => |o| {
+            try out.print(gpa, "{s} r{d}, r{d}", .{ @tagName(o[0]), o[1], o[2] });
+            if (o[0].hasImm()) try out.print(gpa, ", {d}", .{o[3]});
+        },
+        .vecM => |o| {
+            try out.print(gpa, "{s} r{d}, ", .{ @tagName(o[0]), o[1] });
+            try fmtMem(gpa, out, o[2]);
+            if (o[0].hasImm()) try out.print(gpa, ", {d}", .{o[3]});
+        },
         .pmulld => |o| try out.print(gpa, "pmulld xmm{d}, xmm{d}", .{ o[0], o[1] }),
         .alu32RR => |o| try out.print(gpa, "{s} {s}.d, {s}.d", .{ @tagName(o[0]), @tagName(o[1]), @tagName(o[2]) }),
         .alu32RM => |o| {

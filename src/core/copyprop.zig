@@ -280,9 +280,9 @@ const Links = struct {
         const root = l.root;
         var r = o;
         switch (r) {
-            .@"const", .fconst, .br, .slot, .addr, .landingpad => {},
-            inline .copy, .cvt, .splat, .extract, .un => |*x| x.src = root[x.src],
-            .sel => |*x| {
+            .@"const", .fconst, .br, .slot, .addr, .landingpad, .vconst => {},
+            inline .copy, .cvt, .splat, .extract, .un, .vun => |*x| x.src = root[x.src],
+            inline .sel, .vsel => |*x| {
                 x.c = root[x.c];
                 x.a = root[x.a];
                 x.b = root[x.b];
@@ -298,7 +298,7 @@ const Links = struct {
                     x.base, x.disp = a;
                 }
             },
-            inline .arith, .typed, .fcmp, .cbr, .int, .cmp => |*x| {
+            inline .arith, .typed, .fcmp, .cbr, .int, .cmp, .vbin, .vshuf => |*x| {
                 x.a = root[x.a];
                 x.b = root[x.b];
             },
@@ -323,9 +323,9 @@ const Links = struct {
 /// Calls `ctx.read(v)` for every read of `o`, block arguments included.
 fn eachRead(o: *const ir.Op, ctx: anytype) void {
     switch (o.*) {
-        .@"const", .fconst, .br, .slot, .addr, .landingpad => {},
-        inline .copy, .cvt, .splat, .extract, .un => |x| ctx.read(x.src),
-        .sel => |x| {
+        .@"const", .fconst, .br, .slot, .addr, .landingpad, .vconst => {},
+        inline .copy, .cvt, .splat, .extract, .un, .vun => |x| ctx.read(x.src),
+        inline .sel, .vsel => |x| {
             ctx.read(x.c);
             ctx.read(x.a);
             ctx.read(x.b);
@@ -340,7 +340,7 @@ fn eachRead(o: *const ir.Op, ctx: anytype) void {
             ctx.read(x.base);
             ctx.read(x.src);
         },
-        inline .arith, .typed, .fcmp, .cbr, .ret2, .int, .cmp => |x| {
+        inline .arith, .typed, .fcmp, .cbr, .ret2, .int, .cmp, .vbin, .vshuf => |x| {
             ctx.read(x.a);
             ctx.read(x.b);
         },

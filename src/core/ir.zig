@@ -50,6 +50,14 @@
 //!                                  suffixes as for load / store)
 //!   cbr32 <cond> vA vB <then> <else>      (compares the low 32 bits)
 //!
+//! Machine vector ops (same rule for `opt`): untyped 128-bit values on the v2i64 carrier; every op names
+//! the lanes it works on (i8, i16, i32, i64, f32, f64). `vec_ops.zig` lists and defines them:
+//!   vD = vconst <int> <int>        (the low and the high 64 bits)
+//!   vD = vun.<op>.<lane> vA [<index>]      vD = vbin.<op>.<lane> vA vB [<index>]
+//!   vD = vshuf vA vB <32 hex digits>       (byte i is byte mask[i] of vA then vB)
+//!   vD = vsel vC vA vB             (the bits of vA where vC has ones, those of vB elsewhere)
+//! x86-64 compiles them with SSE4.2 only (`error.UnsupportedType` without it).
+//!
 //! Object code (docs/OBJECT_FILES.md): ops that need a stack frame, a symbol table or a
 //! linker. A function that uses them is compiled into an `object.Module`, not run by the JIT
 //! (its relocations are left for the linker) and not optimized (`opt` leaves it unchanged).
@@ -86,6 +94,7 @@
 //!   vD = load[.<type>] vA <disp> volatile          a volatile access (any load or store form): it
 //!   store[.<type>] vA <disp> vB volatile           happens once, in program order, as one access
 const std = @import("std");
+pub const vec_ops = @import("vec_ops.zig");
 
 pub const Type = enum {
     i64,
@@ -126,6 +135,14 @@ pub const Type = enum {
         };
     }
 };
+/// The type of a lane of the machine vector ops as a scalar.
+pub fn laneScalar(l: vec_ops.Lane) Type {
+    return switch (l) {
+        .f32 => .f32,
+        .f64 => .f64,
+        else => .i64,
+    };
+}
 /// Opaque integer vector payload metadata, separate from the legacy public Type enum.
 pub const VectorShape = enum {
     i8x8,
@@ -386,9 +403,15 @@ pub const Op = union(enum) {
     un: struct { op: UnOp, ty: Type = .i64, dst: VReg, src: VReg },
     /// Integer comparison into 0/1; `w32` compares the low 32 bits.
     cmp: struct { cond: CondCode, w32: bool = false, dst: VReg, a: VReg, b: VReg },
+    /// Machine vector ops (`vec_ops`); every vector operand and result is a v2i64.
+    vconst: struct { dst: VReg, lo: u64, hi: u64 },
+    vun: struct { op: vec_ops.Un, ty: vec_ops.Lane, lane: u8 = 0, dst: VReg, src: VReg },
+    vbin: struct { op: vec_ops.Bin, ty: vec_ops.Lane, lane: u8 = 0, dst: VReg, a: VReg, b: VReg },
+    vshuf: struct { dst: VReg, a: VReg, b: VReg, mask: [16]u8 },
+    vsel: struct { dst: VReg, c: VReg, a: VReg, b: VReg },
     /// `c != 0 ? a : b` (both of `ty`, which is scalar).
     sel: struct { ty: Type = .i64, dst: VReg, c: VReg, a: VReg, b: VReg },
-    /// `load` / `store` at `base + index + disp` (64-bit address arithmetic), scalar types only.
+    /// `load` / `store` at `base + index + disp` (64-bit address arithmetic).
     loadx: struct { dst: VReg, base: VReg, index: VReg, disp: i32, ty: Type = .i64, width: Width = .w64, signed: bool = false },
     storex: struct { base: VReg, index: VReg, disp: i32, src: VReg, ty: Type = .i64, width: Width = .w64 },
     br: u32,
@@ -410,17 +433,17 @@ pub const Op = union(enum) {
     }
     pub fn def(o: Op) ?VReg {
         return switch (o) {
-            inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract, .slot, .addr, .landingpad, .int, .un, .cmp, .sel, .loadx => |x| x.dst,
+            inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract, .slot, .addr, .landingpad, .int, .un, .cmp, .sel, .loadx, .vconst, .vun, .vbin, .vshuf, .vsel => |x| x.dst,
             else => null,
         };
     }
     /// Number of vregs `uses` reports (at most `max_args` except for `bra`/`cbra`).
     pub fn numUses(o: Op) usize {
         return switch (o) {
-            .@"const", .br, .fconst, .slot, .addr, .landingpad => 0,
-            .copy, .load, .cvt, .splat, .extract, .ret, .un => 1,
-            .arith, .typed, .fcmp, .store, .cbr, .ret2, .int, .cmp, .loadx => 2,
-            .sel, .storex => 3,
+            .@"const", .br, .fconst, .slot, .addr, .landingpad, .vconst => 0,
+            .copy, .load, .cvt, .splat, .extract, .ret, .un, .vun => 1,
+            .arith, .typed, .fcmp, .store, .cbr, .ret2, .int, .cmp, .loadx, .vbin, .vshuf => 2,
+            .sel, .storex, .vsel => 3,
             .call => |x| x.args.len,
             .bra => |x| x.args.len,
             .cbra => |x| 2 + x.then_args.len + x.else_args.len,
@@ -431,13 +454,13 @@ pub const Op = union(enum) {
     pub fn uses(o: Op, buf: []VReg) []const VReg {
         std.debug.assert(buf.len >= o.numUses());
         return switch (o) {
-            .@"const", .br, .fconst, .slot, .addr, .landingpad => buf[0..0],
-            inline .typed, .int, .cmp => |x| blk: {
+            .@"const", .br, .fconst, .slot, .addr, .landingpad, .vconst => buf[0..0],
+            inline .typed, .int, .cmp, .vbin, .vshuf => |x| blk: {
                 buf[0] = x.a;
                 buf[1] = x.b;
                 break :blk buf[0..2];
             },
-            .sel => |x| blk: {
+            inline .sel, .vsel => |x| blk: {
                 buf[0] = x.c;
                 buf[1] = x.a;
                 buf[2] = x.b;
@@ -459,7 +482,7 @@ pub const Op = union(enum) {
                 buf[1] = x.b;
                 break :blk buf[0..2];
             },
-            inline .cvt, .splat, .extract, .un => |x| blk: {
+            inline .cvt, .splat, .extract, .un, .vun => |x| blk: {
                 buf[0] = x.src;
                 break :blk buf[0..1];
             },
@@ -611,7 +634,7 @@ pub const shapes = blk: {
             for (&sh.check, 0..) |*c, j| c.* = offs[if (j < k) j else 0];
         }
         sh.int = switch (tag) {
-            .fconst, .typed, .fcmp, .cvt, .splat, .extract, .int, .un, .cmp, .sel, .loadx, .storex => false,
+            .fconst, .typed, .fcmp, .cvt, .splat, .extract, .int, .un, .cmp, .sel, .loadx, .storex, .vconst, .vun, .vbin, .vshuf, .vsel => false,
             else => true,
         };
         sh.ty = switch (tag) {
@@ -745,7 +768,7 @@ pub const Func = struct {
             inline .load, .store => |x| if (x.width != .w64 or x.@"volatile") return true,
             .ret2 => return true,
             // The passes do not know these.
-            .int, .un, .cmp, .sel, .loadx, .storex => return true,
+            .int, .un, .cmp, .sel, .loadx, .storex, .vconst, .vun, .vbin, .vshuf, .vsel => return true,
             .cbr => |x| if (x.w32) return true,
             else => {},
         };
@@ -1256,6 +1279,45 @@ pub const Func = struct {
                         try C.is(ty, required, x.src, x.op.from(x.ty));
                     }
                 },
+                .vconst => |x| {
+                    if (V and x.dst >= n) return error.BadVReg;
+                    if (T) _ = try set(ty, x.dst, .v2i64);
+                },
+                .vun => |x| {
+                    if (V and (x.src >= n or x.dst >= n)) return error.BadVReg;
+                    if (T) {
+                        if (!vec_ops.valid(x.op, x.ty, x.lane)) return error.TypeMismatch;
+                        _ = try set(ty, x.dst, if (!x.op.toScalar()) .v2i64 else if (x.op == .get_u) laneScalar(x.ty) else .i64);
+                        try C.is(ty, required, x.src, if (x.op.fromScalar()) laneScalar(x.ty) else .v2i64);
+                    }
+                },
+                .vbin => |x| {
+                    if (V and (x.a >= n or x.b >= n or x.dst >= n)) return error.BadVReg;
+                    if (T) {
+                        if (!vec_ops.valid(x.op, x.ty, x.lane)) return error.TypeMismatch;
+                        _ = try set(ty, x.dst, .v2i64);
+                        try C.is(ty, required, x.a, .v2i64);
+                        try C.is(ty, required, x.b, if (x.op.isShift()) .i64 else if (x.op == .set) laneScalar(x.ty) else .v2i64);
+                    }
+                },
+                .vshuf => |x| {
+                    if (V and (x.a >= n or x.b >= n or x.dst >= n)) return error.BadVReg;
+                    if (T) {
+                        for (x.mask) |m| if (m >= 32) return error.TypeMismatch;
+                        _ = try set(ty, x.dst, .v2i64);
+                        try C.is(ty, required, x.a, .v2i64);
+                        try C.is(ty, required, x.b, .v2i64);
+                    }
+                },
+                .vsel => |x| {
+                    if (V and (x.c >= n or x.a >= n or x.b >= n or x.dst >= n)) return error.BadVReg;
+                    if (T) {
+                        _ = try set(ty, x.dst, .v2i64);
+                        try C.is(ty, required, x.c, .v2i64);
+                        try C.is(ty, required, x.a, .v2i64);
+                        try C.is(ty, required, x.b, .v2i64);
+                    }
+                },
                 .sel => |x| {
                     if (V and (x.c >= n or x.a >= n or x.b >= n or x.dst >= n)) return error.BadVReg;
                     if (T) {
@@ -1269,7 +1331,7 @@ pub const Func = struct {
                 .loadx => |x| {
                     if (V and (x.base >= n or x.index >= n or x.dst >= n)) return error.BadVReg;
                     if (T) {
-                        if (x.ty.isVector() or (x.width != .w64 and x.ty != .i64)) return error.TypeMismatch;
+                        if (x.width != .w64 and x.ty != .i64) return error.TypeMismatch;
                         _ = try set(ty, x.dst, x.ty);
                         try C.is(ty, required, x.base, .i64);
                         try C.is(ty, required, x.index, .i64);
@@ -1278,7 +1340,7 @@ pub const Func = struct {
                 .storex => |x| {
                     if (V and (x.base >= n or x.index >= n or x.src >= n)) return error.BadVReg;
                     if (T) {
-                        if (x.ty.isVector() or (x.width != .w64 and x.ty != .i64)) return error.TypeMismatch;
+                        if (x.width != .w64 and x.ty != .i64) return error.TypeMismatch;
                         try C.is(ty, required, x.base, .i64);
                         try C.is(ty, required, x.index, .i64);
                         try C.is(ty, required, x.src, x.ty);
@@ -1586,6 +1648,17 @@ pub const Func = struct {
                     .int => |x| try out.print(gpa, "v{d} = {s} v{d} v{d}", .{ x.dst, @tagName(x.op), x.a, x.b }),
                     .un => |x| try out.print(gpa, "v{d} = {s}{s} v{d}", .{ x.dst, @tagName(x.op), tySuffix(x.ty), x.src }),
                     .cmp => |x| try out.print(gpa, "v{d} = cmp{s} {s} v{d} v{d}", .{ x.dst, if (x.w32) "32" else "", @tagName(x.cond), x.a, x.b }),
+                    .vconst => |x| try out.print(gpa, "v{d} = vconst 0x{x} 0x{x}", .{ x.dst, x.lo, x.hi }),
+                    .vun => |x| {
+                        try out.print(gpa, "v{d} = vun.{s}.{s} v{d}", .{ x.dst, @tagName(x.op), @tagName(x.ty), x.src });
+                        if (x.lane != 0) try out.print(gpa, " {d}", .{x.lane});
+                    },
+                    .vbin => |x| {
+                        try out.print(gpa, "v{d} = vbin.{s}.{s} v{d} v{d}", .{ x.dst, @tagName(x.op), @tagName(x.ty), x.a, x.b });
+                        if (x.lane != 0) try out.print(gpa, " {d}", .{x.lane});
+                    },
+                    .vshuf => |x| try out.print(gpa, "v{d} = vshuf v{d} v{d} {x}", .{ x.dst, x.a, x.b, &x.mask }),
+                    .vsel => |x| try out.print(gpa, "v{d} = vsel v{d} v{d} v{d}", .{ x.dst, x.c, x.a, x.b }),
                     .sel => |x| try out.print(gpa, "v{d} = sel{s} v{d} v{d} v{d}", .{ x.dst, tySuffix(x.ty), x.c, x.a, x.b }),
                     .loadx => |x| try out.print(gpa, "v{d} = loadx{s} v{d} v{d} {d}", .{ x.dst, if (x.width == .w64) tySuffix(x.ty) else loadSuffix(x.width, x.signed), x.base, x.index, x.disp }),
                     .storex => |x| try out.print(gpa, "storex{s} v{d} v{d} {d} v{d}", .{ if (x.width == .w64) tySuffix(x.ty) else storeSuffix(x.width), x.base, x.index, x.disp, x.src }),
@@ -2020,6 +2093,39 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
                 if (sfx.len != 0 and !std.mem.eql(u8, sfx, "catch")) return error.Syntax;
                 break :blk2 .{ .landingpad = .{ .dst = dst, .catch_all = sfx.len != 0 } };
             }
+            if (std.mem.eql(u8, mn, "vconst")) {
+                const lo = try parseInt(u64, it.next());
+                break :blk2 .{ .vconst = .{ .dst = dst, .lo = lo, .hi = try parseInt(u64, it.next()) } };
+            }
+            if (std.mem.eql(u8, mn, "vun")) {
+                const o, const l = splitMn(sfx);
+                const uop = std.meta.stringToEnum(vec_ops.Un, o) orelse return error.Syntax;
+                const lty = std.meta.stringToEnum(vec_ops.Lane, l) orelse return error.Syntax;
+                const from = try parseVReg(it.next());
+                break :blk2 .{ .vun = .{ .op = uop, .ty = lty, .dst = dst, .src = from, .lane = if (it.next()) |tok| try parseInt(u8, tok) else 0 } };
+            }
+            if (std.mem.eql(u8, mn, "vbin")) {
+                const o, const l = splitMn(sfx);
+                const bop = std.meta.stringToEnum(vec_ops.Bin, o) orelse return error.Syntax;
+                const lty = std.meta.stringToEnum(vec_ops.Lane, l) orelse return error.Syntax;
+                const a = try parseVReg(it.next());
+                const b = try parseVReg(it.next());
+                break :blk2 .{ .vbin = .{ .op = bop, .ty = lty, .dst = dst, .a = a, .b = b, .lane = if (it.next()) |tok| try parseInt(u8, tok) else 0 } };
+            }
+            if (std.mem.eql(u8, mn, "vshuf")) {
+                const a = try parseVReg(it.next());
+                const b = try parseVReg(it.next());
+                const digits = it.next() orelse return error.Syntax;
+                var mask: [16]u8 = undefined;
+                if (digits.len != 32) return error.Syntax;
+                _ = std.fmt.hexToBytes(&mask, digits) catch return error.Syntax;
+                break :blk2 .{ .vshuf = .{ .dst = dst, .a = a, .b = b, .mask = mask } };
+            }
+            if (std.mem.eql(u8, mn, "vsel")) {
+                const c = try parseVReg(it.next());
+                const a = try parseVReg(it.next());
+                break :blk2 .{ .vsel = .{ .dst = dst, .c = c, .a = a, .b = try parseVReg(it.next()) } };
+            }
             if (std.mem.eql(u8, mn, "sel")) {
                 const c = try parseVReg(it.next());
                 const a = try parseVReg(it.next());
@@ -2174,6 +2280,11 @@ pub fn interpretWithAllocator(gpa: std.mem.Allocator, f: *const Func, args: []co
                 .int => |x| regs[x.dst] = fromI(intArith(x.op, toI(regs[x.a]), toI(regs[x.b]))),
                 .un => |x| regs[x.dst] = unary(x.op, x.ty, regs[x.src]),
                 .cmp => |x| regs[x.dst] = @intFromBool(if (x.w32) cond32(x.cond, toI(regs[x.a]), toI(regs[x.b])) else cond(x.cond, toI(regs[x.a]), toI(regs[x.b]))),
+                .vconst => |x| regs[x.dst] = @as(Val, x.hi) << 64 | x.lo,
+                .vun => |x| regs[x.dst] = vec_ops.evalUn(x.op, x.ty, x.lane, regs[x.src]),
+                .vbin => |x| regs[x.dst] = vec_ops.evalBin(x.op, x.ty, x.lane, regs[x.a], regs[x.b]),
+                .vshuf => |x| regs[x.dst] = vec_ops.evalShuf(regs[x.a], regs[x.b], x.mask),
+                .vsel => |x| regs[x.dst] = vec_ops.evalSel(regs[x.c], regs[x.a], regs[x.b]),
                 .sel => |x| regs[x.dst] = if (toI(regs[x.c]) != 0) regs[x.a] else regs[x.b],
                 .loadx => |x| {
                     const p: [*]const u8 = @ptrFromInt(@as(usize, @truncate(@as(u64, @bitCast(toI(regs[x.base]) +% toI(regs[x.index]) +% x.disp)))));
@@ -2758,6 +2869,11 @@ test "ir: op shapes match the ops, table-driven verify equals the op walk" {
         .{ .int = .{ .op = .udiv, .dst = 1, .a = 2, .b = 3 } },
         .{ .un = .{ .op = .sqrt, .ty = .f64, .dst = 1, .src = 2 } },
         .{ .cmp = .{ .cond = .ult, .dst = 1, .a = 2, .b = 3 } },
+        .{ .vconst = .{ .dst = 1, .lo = 5, .hi = 6 } },
+        .{ .vun = .{ .op = .get_u, .ty = .i8, .lane = 3, .dst = 1, .src = 2 } },
+        .{ .vbin = .{ .op = .set, .ty = .f32, .lane = 2, .dst = 1, .a = 2, .b = 3 } },
+        .{ .vshuf = .{ .dst = 1, .a = 2, .b = 3, .mask = @splat(17) } },
+        .{ .vsel = .{ .dst = 1, .c = 2, .a = 3, .b = 4 } },
         .{ .sel = .{ .dst = 1, .c = 2, .a = 3, .b = 4 } },
         .{ .loadx = .{ .dst = 1, .base = 2, .index = 3, .disp = 4 } },
         .{ .storex = .{ .base = 1, .index = 2, .disp = 4, .src = 3 } },

@@ -42,20 +42,21 @@ const copyprop = @import("../core/copyprop.zig");
 const CodeBuffer = @import("../core/code_buffer.zig").CodeBuffer;
 const llvm_host = @import("../core/llvm_host_compile.zig");
 const RelocKind = @import("../core/code_buffer.zig").RelocKind;
+const vecs = @import("compiler_vec.zig");
 const X = a64.X;
 const CC = a64.CallConv;
 
 /// GP scratch registers (never allocated).
-const s0: u5 = 16;
-const s1: u5 = 17;
-const s2: u5 = 8;
+pub const s0: u5 = 16;
+pub const s1: u5 = 17;
+pub const s2: u5 = 8;
 /// Register number 31: xzr/wzr in data-processing operands, sp as a base or in add/sub imm.
-const zr: u5 = 31;
+pub const zr: u5 = 31;
 const spr: u5 = 31;
 /// FP/vector scratch registers.
-const fs0: u5 = 30;
-const fs1: u5 = 31;
-const fs2: u5 = 29;
+pub const fs0: u5 = 30;
+pub const fs1: u5 = 31;
+pub const fs2: u5 = 29;
 
 fn bit(r: X) ra.RegMask {
     return @as(ra.RegMask, 1) << @backingInt(r);
@@ -664,7 +665,7 @@ const LogImm = struct { n: u1, immr: u6, imms: u6 };
 /// 64-bit bitmask immediate of `v` (same result as `a64.logicalImm(v, true)`, loop-free): `v`
 /// repeats an element of 2..64 bits holding one (rotated) run of ones, so it has 128 / size
 /// circular bit transitions and equals itself rotated by the element size.
-fn bitmask(v: u64) ?LogImm {
+pub fn bitmask(v: u64) ?LogImm {
     const tr = @popCount(v ^ std.math.rotr(u64, v, 1));
     if (tr == 0 or tr & (tr - 1) != 0) return null; // 0, ~0, or not 2 * 2^k transitions
     const size: u7 = @intCast(128 / @as(u32, tr));
@@ -903,7 +904,7 @@ inline fn analyze(o: *const ir.Op, an: *Analysis, ctx: anytype) ra.Error!u8 {
             return m;
         },
         inline .typed, .fcmp => |x, tag| {
-            if (tag == .typed and x.ty.isVector() and (x.op == .min or x.op == .max)) an.vminmax = true;
+            if (tag == .typed and x.ty.isVector() and (x.op == .min or x.op == .max)) an.vec_scratch = true;
             try U.typed(needs, ctx, x.a, x.ty);
             try U.typed(needs, ctx, x.b, x.ty);
             try ctx.defAs(x.dst, tag == .typed or x.ty.isVector());
@@ -924,6 +925,32 @@ inline fn analyze(o: *const ir.Op, an: *Analysis, ctx: anytype) ra.Error!u8 {
             c.set(x.dst, null);
             return 1;
         },
+        .vconst => |x| {
+            try ctx.defAs(x.dst, true);
+            c.set(x.dst, null);
+        },
+        .vun => |x| {
+            an.vec_scratch = true;
+            const int = x.op.fromScalar() and !x.ty.isFloat();
+            if (!int) try U.typed(needs, ctx, x.src, .v2i64) else if (c.get(x.src) == null) try U.gp(needs, ctx, x.src);
+            try ctx.defAs(x.dst, !x.op.toScalar() or x.ty.isFloat() and x.op.hasIndex());
+            c.set(x.dst, null);
+        },
+        .vbin => |x| {
+            an.vec_scratch = true;
+            try U.typed(needs, ctx, x.a, .v2i64);
+            if (!vecs.gpB(x)) try U.typed(needs, ctx, x.b, .v2i64) else if (c.get(x.b) == null) try U.gp(needs, ctx, x.b);
+            try ctx.defAs(x.dst, true);
+            c.set(x.dst, null);
+        },
+        inline .vshuf, .vsel => |x, tag| {
+            an.vec_scratch = true;
+            if (tag == .vsel) try U.typed(needs, ctx, x.c, .v2i64);
+            try U.typed(needs, ctx, x.a, .v2i64);
+            try U.typed(needs, ctx, x.b, .v2i64);
+            try ctx.defAs(x.dst, true);
+            c.set(x.dst, null);
+        },
         .bra, .cbra => unreachable, // removed by lowerBlockParams
     }
     return 0;
@@ -932,9 +959,9 @@ inline fn analyze(o: *const ir.Op, an: *Analysis, ctx: anytype) ra.Error!u8 {
 /// Reports every operand of `o` (lowered: no block arguments).
 inline fn forUses(o: *const ir.Op, ctx: anytype) void {
     switch (o.*) {
-        inline .copy, .cvt, .splat, .extract, .un => |x| ctx.use(x.src),
+        inline .copy, .cvt, .splat, .extract, .un, .vun => |x| ctx.use(x.src),
         .load => |x| ctx.use(x.base),
-        .sel => |x| {
+        inline .sel, .vsel => |x| {
             ctx.use(x.c);
             ctx.use(x.a);
             ctx.use(x.b);
@@ -957,12 +984,12 @@ inline fn forUses(o: *const ir.Op, ctx: anytype) void {
             ctx.use(x.base);
             ctx.use(x.src);
         },
-        inline .arith, .cbr, .typed, .fcmp, .int, .cmp => |x| {
+        inline .arith, .cbr, .typed, .fcmp, .int, .cmp, .vbin, .vshuf => |x| {
             ctx.use(x.a);
             ctx.use(x.b);
         },
         .call => |x| for (x.args) |v| ctx.use(v),
-        .@"const", .fconst, .br, .slot, .addr, .landingpad => {},
+        .@"const", .fconst, .br, .slot, .addr, .landingpad, .vconst => {},
         .bra, .cbra => unreachable, // removed by lowerBlockParams
     }
 }
@@ -979,7 +1006,7 @@ const Analysis = struct {
     types: []const ir.Type,
     params: u32,
     /// A vector min/max (it needs a third FP scratch register).
-    vminmax: bool = false,
+    vec_scratch: bool = false,
     /// `v` is defined by an op that reads an FP operand from a register (`Source(null)`).
     fdef: []bool = &.{},
     /// Function and arena for `useCount` (computed on the first shift-fusion candidate).
@@ -1156,6 +1183,22 @@ fn Source(comptime class: ?rc.Class) type {
                         try collector.use(x.b);
                         if (x.ty.isVector()) try collector.def(x.dst);
                     },
+                    .vconst => |x| if (needs[x.dst]) try collector.def(x.dst),
+                    .vun => |x| if (needs[x.dst]) {
+                        if (rc.classOf(types[x.src]) == .fp) try collector.use(x.src);
+                        if (rc.classOf(types[x.dst]) == .fp) try collector.def(x.dst);
+                    },
+                    .vbin => |x| if (needs[x.dst]) {
+                        try collector.use(x.a);
+                        if (!vecs.gpB(x)) try collector.use(x.b);
+                        try collector.def(x.dst);
+                    },
+                    inline .vshuf, .vsel => |x, tag| if (needs[x.dst]) {
+                        if (tag == .vsel) try collector.use(x.c);
+                        try collector.use(x.a);
+                        try collector.use(x.b);
+                        try collector.def(x.dst);
+                    },
                     .load => |x| if (needs[x.dst] and x.ty != .i64) try collector.def(x.dst),
                     .store => |x| if (m & 2 != 0 and x.ty != .i64) try collector.use(x.src),
                     .bra, .cbra => unreachable, // removed by lowerBlockParams
@@ -1244,14 +1287,14 @@ fn Emitter(comptime Asm: type) type {
         /// Condition set by the previous op, a compare whose only reader is the current one (`fuses`).
         flags: ?u4 = null,
 
-        inline fn w(e: *const Self, x: u32) !void {
+        pub inline fn w(e: *const Self, x: u32) !void {
             try e.a.word(x);
         }
         inline fn xr(r: u5) X {
             return @fromBackingInt(r);
         }
         /// Shortest mov sequence for `v` (one movz/movn inline, the rest in `movImmLong`).
-        inline fn movImm(e: *const Self, d: u5, v: u64) !void {
+        pub inline fn movImm(e: *const Self, d: u5, v: u64) !void {
             if (v <= 0xFFFF) return e.w(enc.movw(enc.movz, d, @intCast(v), 0));
             if (~v <= 0xFFFF) return e.w(enc.movw(enc.movn, d, @intCast(~v), 0));
             return e.movImmLong(d, v);
@@ -1309,7 +1352,7 @@ fn Emitter(comptime Asm: type) type {
         }
         /// Register holding GP `v`; a spilled value is loaded into `scratch`. A value without a
         /// location (never written) reads as 0: xzr where register 31 means xzr (`zr_ok`).
-        inline fn get(e: *const Self, v: ir.VReg, scratch: u5, comptime zr_ok: bool) !u5 {
+        pub inline fn get(e: *const Self, v: ir.VReg, scratch: u5, comptime zr_ok: bool) !u5 {
             switch (e.locs[v]) {
                 .reg => |r| return @intCast(r),
                 .stack => |k| {
@@ -1324,20 +1367,20 @@ fn Emitter(comptime Asm: type) type {
             }
         }
         /// Register to compute GP `v` into: its own, or s0 when spilled.
-        inline fn dst(e: *const Self, v: ir.VReg) u5 {
+        pub inline fn dst(e: *const Self, v: ir.VReg) u5 {
             return switch (e.locs[v]) {
                 .reg => |r| @intCast(r),
                 else => s0,
             };
         }
-        inline fn put(e: *const Self, v: ir.VReg, r: u5) !void {
+        pub inline fn put(e: *const Self, v: ir.VReg, r: u5) !void {
             switch (e.locs[v]) {
                 .reg => |x| if (x != r) try e.w(enc.mov(@intCast(x), r)),
                 .stack => |k| try e.slot(false, .x, r, e.gslot(k)),
                 .none => {},
             }
         }
-        inline fn fget(e: *const Self, v: ir.VReg, scratch: u5) !u5 {
+        pub inline fn fget(e: *const Self, v: ir.VReg, scratch: u5) !u5 {
             switch (e.flocs[v]) {
                 .reg => |r| return @intCast(r),
                 .stack => |k| {
@@ -1350,13 +1393,13 @@ fn Emitter(comptime Asm: type) type {
                 },
             }
         }
-        inline fn fdst(e: *const Self, v: ir.VReg, scratch: u5) u5 {
+        pub inline fn fdst(e: *const Self, v: ir.VReg, scratch: u5) u5 {
             return switch (e.flocs[v]) {
                 .reg => |r| @intCast(r),
                 else => scratch,
             };
         }
-        inline fn fput(e: *const Self, v: ir.VReg, r: u5) !void {
+        pub inline fn fput(e: *const Self, v: ir.VReg, r: u5) !void {
             switch (e.flocs[v]) {
                 .reg => |x| if (x != r) try e.w(enc.movV(@intCast(x), r)),
                 .stack => |k| try e.fslotAccess(false, r, k),
@@ -2022,7 +2065,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                     if (live == 0) break :count;
                 }
                 const d = switch (o.*) {
-                    inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract, .slot, .addr, .landingpad, .int, .un, .cmp, .sel, .loadx => |x| x.dst,
+                    inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract, .slot, .addr, .landingpad, .int, .un, .cmp, .sel, .loadx, .vconst, .vun, .vbin, .vshuf, .vsel => |x| x.dst,
                     .store, .storex, .br, .cbr, .bra, .cbra, .ret, .ret2 => continue,
                 };
                 if (an.cs.gen[d] != global) continue;
@@ -2067,7 +2110,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
         if (std.debug.runtime_safety) std.debug.assert(ra.verifySource(src, gcfg, res));
         if (has_fp) {
             var fmask = opts.fp_allocatable & fp_allocatable;
-            if (an.vminmax) fmask &= ~(@as(ra.RegMask, 1) << fs2);
+            if (an.vec_scratch) fmask &= ~(@as(ra.RegMask, 1) << fs2);
             const fcfg: ra.Config = .{ .allocatable = fmask, .weighted = true, .hints = hints.fp };
             // The walk reported the FP operands of every op. An op that defines an unneeded
             // vreg is emitted as nothing and must not extend the lifetime of its operands:
@@ -2836,6 +2879,18 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                             },
                         }
                     }
+                },
+                .vconst, .vun, .vbin, .vshuf, .vsel => {
+                    const d = op.def().?;
+                    cs.set(d, null);
+                    if (an.needs[d]) switch (op.*) {
+                        .vconst => |x| try vecs.vconst(&e, x),
+                        .vun => |x| try vecs.vun(&e, x, if (x.op.fromScalar() and !x.ty.isFloat()) cs.get(x.src) else null),
+                        .vbin => |x| try vecs.vbin(&e, x, if (vecs.gpB(x)) cs.get(x.b) else null),
+                        .vshuf => |x| try vecs.vshuf(&e, x),
+                        .vsel => |x| try vecs.vsel(&e, x),
+                        else => unreachable,
+                    };
                 },
                 .bra, .cbra => unreachable, // removed by lowerBlockParams
             }

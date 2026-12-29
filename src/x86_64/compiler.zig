@@ -57,11 +57,14 @@ const CodeBuffer = @import("../core/code_buffer.zig").CodeBuffer;
 const llvm_host = @import("../core/llvm_host_compile.zig");
 const Gp = x.Gp;
 const Xmm = bld.Xmm;
+const vecs = @import("compiler_vec.zig");
+/// Whether the build gate allows what `vecs` emits.
+const gate_vec = x.build_gate == null or x.sse_ops.needed.subsetOf(x.build_gate.?);
 
 const cc = x.CallConv.host;
 const win = cc.shadow != 0;
-const s0: Gp = .r10;
-const s1: Gp = .r11;
+pub const s0: Gp = .r10;
+pub const s1: Gp = .r11;
 
 /// Allocator numbering of the GP registers (allocator register i is `gp_order[i]`): the
 /// caller-saved ones first (rax, rdx, rcx last among them: division and shifts need them),
@@ -114,8 +117,8 @@ fn toAbs(m: ra.RegMask) ra.RegMask {
 /// Every xmm register is caller-saved on SysV; on Win64 xmm6..15 are callee-saved, so only
 /// xmm0..3 are allocated there (xmm4/5 are scratch).
 pub const fp_allocatable: ra.RegMask = if (win) 0b1111 else 0x3FFF; // xmm0..3 / xmm0..13
-const fs0: Xmm = if (win) 4 else 14;
-const fs1: Xmm = if (win) 5 else 15;
+pub const fs0: Xmm = if (win) 4 else 14;
+pub const fs1: Xmm = if (win) 5 else 15;
 /// SysV float argument/result registers xmm0..7 (typed signatures and calls; not on Win64).
 const fp_args = 8;
 
@@ -162,6 +165,9 @@ pub const Options = struct {
     /// v4i32 `mul` with SSE4.1 `pmulld`. null: when the build gate allows SSE4.1 and the host
     /// CPU has it (`cpu.host()`); false forces the SSE2 sequence.
     sse41: ?bool = null,
+    /// The machine vector ops, with SSE2 to SSE4.2, under the same rule. Without them a function that has any
+    /// is refused (`error.UnsupportedType`).
+    sse42: ?bool = null,
     /// `clz`, `ctz` and `popcnt` with `lzcnt`, `tzcnt` and `popcnt`, under the same rule. False forces `bsr`
     /// and `bsf`; `popcnt` has no such form and is refused (`error.UnsupportedType`), like the
     /// float rounding ops without SSE4.1.
@@ -236,7 +242,7 @@ const Known = struct {
     fn block(k: *Known) void {
         k.cur += 1;
     }
-    fn get(k: *const Known, v: ir.VReg) ?i64 {
+    pub fn get(k: *const Known, v: ir.VReg) ?i64 {
         if (k.gen[v] == k.cur) return k.val[v];
         return k.glob[v];
     }
@@ -530,7 +536,17 @@ fn analyze(A: std.mem.Allocator, gpa: std.mem.Allocator, clobbers: *std.ArrayLis
                     if (c.ty == .i64 and k.get(c.src) == null) needs[c.src] = true;
                 },
                 .typed => |c| H.vreg(fhints, c.dst, c.a),
-                .fcmp, .extract => {},
+                .fcmp, .extract, .vconst => {},
+                .vun => |c| if (c.op.fromScalar() and !c.ty.isFloat()) {
+                    if (k.get(c.src) == null) needs[c.src] = true;
+                } else if (types[c.dst] != .i64) H.vreg(fhints, c.dst, c.src),
+                .vbin => |c| {
+                    if (c.op.isShift() or (c.op == .set and !c.ty.isFloat())) {
+                        if (k.get(c.b) == null) needs[c.b] = true;
+                    }
+                    H.vreg(fhints, c.dst, c.a);
+                },
+                inline .vshuf, .vsel => |c| H.vreg(fhints, c.dst, c.a),
                 .cvt => |c| if (c.from == .i64) {
                     if (k.get(c.src) == null) needs[c.src] = true;
                 } else if (c.to != .i64) H.vreg(fhints, c.dst, c.src),
@@ -731,6 +747,7 @@ fn lowerInto(backing: std.mem.Allocator, f0: *const ir.Func, b: anytype, opts: O
     else if (has_calls and nsaved % 2 == 0) 8 else 0;
     const gate_sse41 = comptime x.build_gate == null or x.build_gate.?.contains(.SSE4_1);
     const sse41 = gate_sse41 and (opts.sse41 orelse if (cpu.host()) |h| h.contains(.SSE4_1) else false);
+    const sse42 = gate_vec and (opts.sse42 orelse if (cpu.host()) |h| x.sse_ops.needed.subsetOf(h) else false);
     const gate_bits = comptime bld.gated(.lzcnt) and bld.gated(.tzcnt) and bld.gated(.popcnt);
     const bit_counts = gate_bits and (opts.bit_counts orelse if (cpu.host()) |h| h.contains(.LZCNT) and h.contains(.BMI) and h.contains(.POPCNT) else false);
 
@@ -755,6 +772,7 @@ fn lowerInto(backing: std.mem.Allocator, f0: *const ir.Func, b: anytype, opts: O
         .call_start = call_start,
         .labels = labels,
         .sse41 = sse41,
+        .sse42 = sse42,
         .bit_counts = bit_counts,
         .uses = try compareUses(A, f),
         .seg_next = seg_next,
@@ -910,7 +928,7 @@ fn invertCond(c: x.Cond) x.Cond {
 const Flags = union(enum) { cc: x.Cond, eq, ne };
 
 const Loc = union(enum) { reg: Gp, mem: x.Mem };
-const FLoc = union(enum) { reg: Xmm, mem: x.Mem };
+pub const FLoc = union(enum) { reg: Xmm, mem: x.Mem };
 const Src = union(enum) { reg: Gp, imm: i64, mem: x.Mem };
 const Move = struct { dst: Gp, src: Src };
 
@@ -935,6 +953,7 @@ fn Lowering(comptime B: type) type {
         ncall: u32 = 0,
         labels: []const bld.Label,
         sse41: bool,
+        sse42: bool,
         bit_counts: bool,
         /// Use counts of the vregs (`compareUses`).
         uses: []const u8,
@@ -1022,7 +1041,7 @@ fn Lowering(comptime B: type) type {
             };
         }
         /// Register holding `v` (spilled values are loaded into `scratch`).
-        fn src(s: *Self, v: ir.VReg, scratch: Gp) !Gp {
+        pub fn src(s: *Self, v: ir.VReg, scratch: Gp) !Gp {
             return switch (try s.loc(v)) {
                 .reg => |r| r,
                 .mem => |m| blk: {
@@ -1033,7 +1052,7 @@ fn Lowering(comptime B: type) type {
         }
         /// Register to compute the definition of `v` in: its register, its segment register or
         /// r10 (then written to the slot by `put`).
-        fn dst(s: *Self, v: ir.VReg) Gp {
+        pub fn dst(s: *Self, v: ir.VReg) Gp {
             return switch (s.res.locs[v]) {
                 .reg => |r| gpOf(r),
                 .stack => s.segReg(v) orelse s0,
@@ -1041,7 +1060,7 @@ fn Lowering(comptime B: type) type {
             };
         }
         /// Defines `v` from register `r` (written through to the slot of a spilled value).
-        fn put(s: *Self, v: ir.VReg, r: Gp) !void {
+        pub fn put(s: *Self, v: ir.VReg, r: Gp) !void {
             switch (s.res.locs[v]) {
                 .reg => |d| if (gpOf(d) != r) try s.b.emit(.movRR, .{ gpOf(d), r }),
                 .stack => |k| {
@@ -1058,7 +1077,7 @@ fn Lowering(comptime B: type) type {
             }
         }
         /// `r = k` (`xor r32, r32` for 0: callers never materialize between a cmp and its jcc).
-        fn materialize(s: *Self, r: Gp, k: i64) !void {
+        pub fn materialize(s: *Self, r: Gp, k: i64) !void {
             if (k == 0) try s.b.emit(.zero32, .{r}) else try s.b.emit(.movRI, .{ r, k });
         }
         /// Defines `v` as the constant `k` (nothing for an excluded constant).
@@ -1102,7 +1121,7 @@ fn Lowering(comptime B: type) type {
         }
 
         // ---- FP locations ----
-        fn floc(s: *const Self, v: ir.VReg) FLoc {
+        pub fn floc(s: *const Self, v: ir.VReg) FLoc {
             return switch (s.fres.locs[v]) {
                 .reg => |r| .{ .reg = @intCast(r) },
                 .stack => |k| .{ .mem = s.fslot(k) },
@@ -1110,7 +1129,7 @@ fn Lowering(comptime B: type) type {
                 .none => .{ .reg = fs1 },
             };
         }
-        fn fsrc(s: *Self, v: ir.VReg, scratch: Xmm) !Xmm {
+        pub fn fsrc(s: *Self, v: ir.VReg, scratch: Xmm) !Xmm {
             return switch (s.floc(v)) {
                 .reg => |r| r,
                 .mem => |m| blk: {
@@ -1119,13 +1138,13 @@ fn Lowering(comptime B: type) type {
                 },
             };
         }
-        fn fdst(s: *const Self, v: ir.VReg) Xmm {
+        pub fn fdst(s: *const Self, v: ir.VReg) Xmm {
             return switch (s.fres.locs[v]) {
                 .reg => |r| @intCast(r),
                 else => fs0,
             };
         }
-        fn fput(s: *Self, v: ir.VReg, r: Xmm) !void {
+        pub fn fput(s: *Self, v: ir.VReg, r: Xmm) !void {
             switch (s.fres.locs[v]) {
                 .reg => |d| if (d != r) try s.b.emit(.sseRR, .{ .movaps, @intCast(d), r }),
                 .stack => |k| try s.b.emit(.sseMR, .{ movFor(s.types[v], true), s.fslot(k), r }),
@@ -1133,7 +1152,7 @@ fn Lowering(comptime B: type) type {
             }
         }
         /// `r = l` for an FP value of type `tp`.
-        fn fmov(s: *Self, r: Xmm, l: FLoc, tp: ir.Type) !void {
+        pub fn fmov(s: *Self, r: Xmm, l: FLoc, tp: ir.Type) !void {
             switch (l) {
                 .reg => |q| if (q != r) try s.b.emit(.sseRR, .{ .movaps, r, q }),
                 .mem => |m| try s.b.emit(.sseRM, .{ movFor(tp, true), r, m }),
@@ -1447,6 +1466,18 @@ fn Lowering(comptime B: type) type {
                     if (c.width == .w64) try b.emit(.movMR, .{ m, r }) else try b.emit(.storeN, .{ storeKind(c.width), m, r });
                 },
                 .typed => |c| try s.typed(c),
+                .vconst, .vun, .vbin, .vshuf, .vsel => {
+                    if (comptime !gate_vec) return error.UnsupportedType;
+                    if (!s.sse42) return error.UnsupportedType;
+                    switch (o.*) {
+                        .vconst => |c| try vecs.vconst(s, c),
+                        .vun => |c| try vecs.vun(s, c),
+                        .vbin => |c| try vecs.vbin(s, c),
+                        .vshuf => |c| try vecs.vshuf(s, c),
+                        .vsel => |c| try vecs.vsel(s, c),
+                        else => unreachable,
+                    }
+                },
                 .fcmp => |c| try s.fcmp(c),
                 .cvt => |c| try s.cvt(c),
                 .splat => |c| try s.splat(c),

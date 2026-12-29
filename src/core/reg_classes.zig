@@ -158,12 +158,12 @@ fn buildInput(comptime compact: bool, A: std.mem.Allocator, f: *const ir.Func, t
                     p.add(x.a);
                     p.add(x.b);
                 },
-                inline .@"const", .fconst, .slot, .addr, .landingpad => |x| def = x.dst,
+                inline .@"const", .fconst, .slot, .addr, .landingpad, .vconst => |x| def = x.dst,
                 .copy => |x| {
                     p.add(x.src);
                     def = x.dst;
                 },
-                inline .cvt, .splat, .extract, .un => |x| {
+                inline .cvt, .splat, .extract, .un, .vun => |x| {
                     p.add(x.src);
                     def = x.dst;
                 },
@@ -179,7 +179,7 @@ fn buildInput(comptime compact: bool, A: std.mem.Allocator, f: *const ir.Func, t
                     p.add(x.a);
                     p.add(x.b);
                 },
-                .sel => |x| {
+                inline .sel, .vsel => |x| {
                     p.add(x.c);
                     p.add(x.a);
                     p.add(x.b);
@@ -195,7 +195,7 @@ fn buildInput(comptime compact: bool, A: std.mem.Allocator, f: *const ir.Func, t
                     p.add(x.index);
                     p.add(x.src);
                 },
-                inline .arith, .typed, .fcmp, .int, .cmp => |x| {
+                inline .arith, .typed, .fcmp, .int, .cmp, .vbin, .vshuf => |x| {
                     p.add(x.a);
                     p.add(x.b);
                     def = x.dst;
