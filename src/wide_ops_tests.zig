@@ -9,13 +9,13 @@ const JitRuntime = @import("core/jit_runtime.zig");
 const t = std.testing;
 
 const x64 = builtin.cpu.arch == .x86_64;
-const native = x64 or builtin.cpu.arch == .aarch64;
-const C = if (x64) @import("x86_64/compiler.zig") else @import("aarch64/compiler.zig");
+pub const native = x64 or builtin.cpu.arch == .aarch64;
+pub const C = if (x64) @import("x86_64/compiler.zig") else @import("aarch64/compiler.zig");
 
 fn x64Bit(r: @import("x86_64/assembler.zig").Gp) u32 {
     return @as(u32, 1) << @backingInt(r);
 }
-const all: []const C.Options = if (x64) &.{
+pub const all: []const C.Options = if (x64) &.{
     .{},
     .{ .allocatable = x64Bit(.rbx), .fp_allocatable = 1 },
     .{ .allocatable = x64Bit(.rcx) | x64Bit(.rdx), .fp_allocatable = 0b11 },
@@ -29,7 +29,7 @@ const all: []const C.Options = if (x64) &.{
     .{ .allocatable = (1 << 1) | (1 << 2) | (1 << 20) | (1 << 21), .fp_allocatable = (1 << 3) | (1 << 29) },
 } else &.{};
 
-const edges = [_]i64{
+pub const edges = [_]i64{
     0,                     1,           -1,   std.math.minInt(i64), std.math.maxInt(i64), 0x7fffffff, 0x80000000, -0x80000000, -0x80000001, 0xffffffff,
     0x100000000,           31,          32,   33,                   63,                   64,         65,         127,         -64,         3,
     0x123456789,           -0x12345678, 0x80, 0xff80,               4095,                 0xfff000,   7,          10,          1000,        0x5_0000_0000,
@@ -93,14 +93,19 @@ fn usesFeature(f: *const ir.Func, o: C.Options) bool {
     const h = @import("x86_64/cpu.zig").host();
     const sse41 = o.sse41 orelse if (h) |c| c.contains(.SSE4_1) else false;
     const bits = o.bit_counts orelse if (h) |c| c.contains(.LZCNT) and c.contains(.BMI) and c.contains(.POPCNT) else false;
-    for (f.blocks.items) |b| for (b.ops.items) |op| if (op == .un) switch (op.un.op) {
-        .popcnt, .popcnt32 => if (!bits) return true,
-        .ceil, .floor, .trunc, .nearest => if (!sse41) return true,
+    const sse42 = o.sse42 orelse if (h) |c| @import("x86_64/sse_ops.zig").needed.subsetOf(c) else false;
+    for (f.blocks.items) |b| for (b.ops.items) |op| switch (op) {
+        .un => |u| switch (u.op) {
+            .popcnt, .popcnt32 => if (!bits) return true,
+            .ceil, .floor, .trunc, .nearest => if (!sse41) return true,
+            else => {},
+        },
+        .vconst, .vun, .vbin, .vshuf, .vsel => if (!sse42) return true,
         else => {},
     };
     return false;
 }
-fn checkSrc(src: []const u8, inputs: []const [2]i64, init: []const u64) !void {
+pub fn checkSrc(src: []const u8, inputs: []const [2]i64, init: []const u64) !void {
     var f = try ir.parse(t.allocator, src);
     defer f.deinit();
     // The text form keeps every field of the new ops.
@@ -127,9 +132,9 @@ fn traps(op: ir.IntOp, a: i64, b: i64) bool {
     };
 }
 
-const Text = struct {
+pub const Text = struct {
     out: std.ArrayList(u8) = .empty,
-    fn line(s: *Text, comptime fmt: []const u8, args: anytype) !void {
+    pub fn line(s: *Text, comptime fmt: []const u8, args: anytype) !void {
         try s.out.print(t.allocator, fmt ++ "\n", args);
     }
 };

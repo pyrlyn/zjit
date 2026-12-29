@@ -375,13 +375,13 @@ pub fn countOps(f: *const ir.Func) u32 {
 /// function arena, `Ctx.irAlloc()`) only when one of their entries changes.
 pub fn mapUses(op: *ir.Op, a: std.mem.Allocator, map: []const ir.VReg) std.mem.Allocator.Error!void {
     switch (op.*) {
-        .@"const", .fconst, .br, .slot, .addr, .landingpad => {},
-        inline .copy, .un => |*x| x.src = map[x.src],
-        inline .arith, .int, .cmp => |*x| {
+        .@"const", .fconst, .br, .slot, .addr, .landingpad, .vconst => {},
+        inline .copy, .un, .vun => |*x| x.src = map[x.src],
+        inline .arith, .int, .cmp, .vbin, .vshuf => |*x| {
             x.a = map[x.a];
             x.b = map[x.b];
         },
-        .sel => |*x| {
+        inline .sel, .vsel => |*x| {
             x.c = map[x.c];
             x.a = map[x.a];
             x.b = map[x.b];

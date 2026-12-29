@@ -296,7 +296,7 @@ pub fn lower(gpa: std.mem.Allocator, f0: *const ir.Func, b: *bld.Builder, opts: 
                     try b.emit(.jcc, .{ cond, labels[c.then] });
                     try b.emit(.jmp, .{labels[c.@"else"]});
                 },
-                .fconst, .typed, .fcmp, .cvt, .splat, .extract, .int, .un, .cmp, .sel, .loadx, .storex => unreachable, // rejected by isIntOnly
+                .fconst, .typed, .fcmp, .cvt, .splat, .extract, .int, .un, .cmp, .sel, .loadx, .storex, .vconst, .vun, .vbin, .vshuf, .vsel => unreachable, // rejected by isIntOnly
                 .ret => |v| {
                     const r = try ctx.get(v, s0);
                     if (r != .eax) try b.emit(.movRR, .{ .eax, r });
@@ -355,7 +355,7 @@ pub fn interpret32(f: *const ir.Func, args: []const i32, max_steps: usize) !i32 
                     blk = if (cond32(c.cond, regs[c.a], regs[c.b])) c.then else c.@"else";
                     break;
                 },
-                .fconst, .typed, .fcmp, .cvt, .splat, .extract, .int, .un, .cmp, .sel, .loadx, .storex => unreachable, // rejected by isIntOnly
+                .fconst, .typed, .fcmp, .cvt, .splat, .extract, .int, .un, .cmp, .sel, .loadx, .storex, .vconst, .vun, .vbin, .vshuf, .vsel => unreachable, // rejected by isIntOnly
                 .ret => |v| return regs[v],
                 else => return error.Unsupported,
             }

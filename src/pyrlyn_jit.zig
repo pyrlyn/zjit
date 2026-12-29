@@ -88,6 +88,7 @@ test {
     if (opts.aarch64) _ = @import("a64_codegen_tests.zig");
     if (opts.x86_64) _ = @import("x64_codegen_tests.zig");
     if (opts.x86_64 and opts.aarch64) _ = @import("wide_ops_tests.zig");
+    if (opts.x86_64 and opts.aarch64) _ = @import("vector_ops_tests.zig");
     _ = @import("tests.zig");
     _ = @import("enc_tests.zig");
     _ = @import("gp_tests.zig");

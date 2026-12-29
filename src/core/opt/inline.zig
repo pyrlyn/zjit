@@ -304,13 +304,13 @@ fn mapped(a: std.mem.Allocator, vs: []const ir.VReg, m: []const ir.VReg) std.mem
 fn cloneOp(a: std.mem.Allocator, op: ir.Op, m: []const ir.VReg, base: u32) std.mem.Allocator.Error!ir.Op {
     var o = op;
     switch (o) {
-        .@"const", .fconst, .slot, .addr, .landingpad => {},
-        inline .copy, .cvt, .splat, .extract, .un => |*x| x.src = m[x.src],
-        inline .arith, .typed, .fcmp, .int, .cmp => |*x| {
+        .@"const", .fconst, .slot, .addr, .landingpad, .vconst => {},
+        inline .copy, .cvt, .splat, .extract, .un, .vun => |*x| x.src = m[x.src],
+        inline .arith, .typed, .fcmp, .int, .cmp, .vbin, .vshuf => |*x| {
             x.a = m[x.a];
             x.b = m[x.b];
         },
-        .sel => |*x| {
+        inline .sel, .vsel => |*x| {
             x.c = m[x.c];
             x.a = m[x.a];
             x.b = m[x.b];
@@ -352,7 +352,7 @@ fn cloneOp(a: std.mem.Allocator, op: ir.Op, m: []const ir.VReg, base: u32) std.m
         .ret, .ret2 => unreachable,
     }
     switch (o) {
-        inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract, .int, .un, .cmp, .sel, .loadx => |*x| x.dst = m[x.dst],
+        inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract, .int, .un, .cmp, .sel, .loadx, .vconst, .vun, .vbin, .vshuf, .vsel => |*x| x.dst = m[x.dst],
         else => {},
     }
     return o;

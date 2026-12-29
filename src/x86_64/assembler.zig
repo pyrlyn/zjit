@@ -18,6 +18,7 @@ pub const cpu = @import("cpu.zig");
 pub const gp = @import("gp.zig");
 /// Table-driven SIMD/VEX/EVEX/x87/... encoder (all non-GP forms of AsmJit's ISA database).
 pub const vec = @import("vec.zig");
+pub const sse_ops = @import("sse_ops.zig");
 const safety = @import("../core/safety.zig");
 const build_opts = @import("pyrlyn_jit_options");
 pub const Options = safety.Options;
@@ -555,6 +556,48 @@ pub fn AssemblerT(comptime opts: Options) type {
             if (comptime @hasDecl(Hooks, "pre")) try h.pre(.{ .id = .vec, .ops = ops, .offset = start });
             try vec.emitFormsIn(.x64, a.buf, forms, args, e);
             if (comptime @hasDecl(Hooks, "post")) h.post(.{ .id = .vec, .ops = ops, .offset = start, .bytes = a.buf.data[start..a.buf.len] });
+        }
+
+        /// `op reg, rm[, imm]` of the compact table (`sse_ops`), registers by number. Hooks see it as `Inst.vec`.
+        pub fn sse(a: Self, op: sse_ops.Op, reg: u4, rm: u4, imm: u8) Error!void {
+            return a.sseAny(op, reg, .{ .reg = rm }, imm);
+        }
+        /// `op reg, m[, imm]` (packed forms need a 16-byte aligned operand).
+        pub fn sseM(a: Self, op: sse_ops.Op, reg: u4, m: Mem, imm: u8) Error!void {
+            if (comptime opts.validate) try validateMem(m);
+            return a.sseAny(op, reg, .{ .mem = m }, imm);
+        }
+        fn sseAny(a: Self, op: sse_ops.Op, reg_: u4, rm: union(enum) { reg: u4, mem: Mem }, imm: u8) Error!void {
+            comptime checkDeny(.empty, "sse");
+            if (comptime build_gate != null and !sse_ops.needed.subsetOf(build_gate.?)) return error.InvalidOperand;
+            if (comptime opts.validate) switch (opts.cpu_check) {
+                .none => {},
+                .target => try checkFeatureSet(sse_ops.needed, comptime safety.featureSet(isa.Feature, opts.target_features)),
+                .host => try checkFeatureSet(sse_ops.needed, cpu.host() orelse return error.UnsupportedCpuFeature),
+            };
+            const start: u32 = @intCast(a.buf.len);
+            const ops: Ops = .{ .mn = if (has_hooks) @tagName(op) else null };
+            if (comptime has_hooks and @hasDecl(Hooks, "pre")) if (a.hooks) |h| try h.pre(.{ .id = .vec, .ops = ops, .offset = start });
+            try a.buf.ensure(max_inst);
+            const t = sse_ops.table[@backingInt(op)];
+            const reg: u8 = if (t.has_digit) t.digit else reg_;
+            var e: Enc = .{};
+            if (t.pre != 0) e.u8_(t.pre);
+            switch (rm) {
+                .reg => |r| e.rexRR(t.rexw, reg, @fromBackingInt(r)),
+                .mem => |m| e.rexRM(t.rexw, reg, m),
+            }
+            e.u8_(0x0F);
+            if (t.map == 2) e.u8_(0x38);
+            if (t.map == 3) e.u8_(0x3A);
+            e.u8_(t.op);
+            switch (rm) {
+                .reg => |r| e.modrmRR(reg, @fromBackingInt(r)),
+                .mem => |m| e.modrmM(reg, m),
+            }
+            if (t.imm) e.u8_(imm);
+            a.commit(&e);
+            if (comptime has_hooks and @hasDecl(Hooks, "post")) if (a.hooks) |h| h.post(.{ .id = .vec, .ops = ops, .offset = start, .bytes = a.buf.data[start..a.buf.len] });
         }
 
         // ---- typed wrappers over `inst` (condition codes, extension) -------------------
