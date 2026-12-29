@@ -92,7 +92,13 @@ pub const Options = struct {
     llvm: bool = true,
 };
 
-pub const Stats = struct { spills: u32 = 0, slots: u32 = 0 };
+pub const Stats = struct {
+    spills: u32 = 0,
+    slots: u32 = 0,
+    /// Native stack bytes of an activation: frame record, saved registers, slots and outgoing
+    /// arguments. 0 also when the compiler does not know (LLVM).
+    frame: u32 = 0,
+};
 
 /// Raw A64 encodings used by the compiler (registers as numbers; 31 is xzr or sp depending on
 /// the form, as in the architecture). Checked against LLVM (`llvm-mc`) in the tests.
@@ -190,6 +196,53 @@ pub const enc = struct {
     pub fn ccmnImm(n: u5, im5: u5, nzcv: u4, cond: u4) u32 {
         return 0xBA400800 | u(im5) << 16 | u(cond) << 12 | u(n) << 5 | nzcv;
     }
+    /// The 32-bit form (w registers) of a data-processing word: the `sf` bit cleared.
+    pub fn w32(word: u32) u32 {
+        return word & 0x7FFF_FFFF;
+    }
+    pub const udiv: u32 = 0x9AC00800;
+    pub const rorv: u32 = 0x9AC02C00;
+    /// `lsl|lsr|asr w<d>, w<n>, #s`.
+    pub fn shiftImm32(op: ir.Arith, d: u5, n: u5, s: u5) u32 {
+        const rn = u(n) << 5 | d;
+        return switch (op) {
+            .shl => 0x53000000 | u((32 - @as(u6, s)) & 31) << 16 | u(31 - s) << 10 | rn,
+            .shr => 0x53000000 | u(s) << 16 | 31 << 10 | rn,
+            .sar => 0x13000000 | u(s) << 16 | 31 << 10 | rn,
+            else => unreachable,
+        };
+    }
+    /// ror x|w<d>, <n>, #s (extr with both sources the same).
+    pub fn rorImm(wide: bool, d: u5, n: u5, s: u6) u32 {
+        return @as(u32, if (wide) 0x93C00000 else 0x13800000) | u(n) << 16 | u(s) << 10 | u(n) << 5 | d;
+    }
+    /// One GP source, one GP result: `sxt*` into x, `clz` and `rbit` (`w32` for their w forms).
+    pub const sxtb: u32 = 0x93401C00;
+    pub const sxth: u32 = 0x93403C00;
+    pub const sxtw: u32 = 0x93407C00;
+    pub const clz: u32 = 0xDAC01000;
+    pub const rbit: u32 = 0xDAC00000;
+    pub fn rr(base: u32, d: u5, n: u5) u32 {
+        return base | u(n) << 5 | d;
+    }
+    /// fmov w<d>, s<n> / fmov x<d>, d<n>.
+    pub fn fmovToGp(tp: ir.Type, d: u5, n: u5) u32 {
+        return rr(if (tp == .f64) 0x9E660000 else 0x1E260000, d, n);
+    }
+    /// Scalar float ops with one source (`f1`).
+    pub const fabs: u32 = 0x1E20C000;
+    pub const fneg: u32 = 0x1E214000;
+    pub const fsqrt: u32 = 0x1E21C000;
+    pub const frintn: u32 = 0x1E244000;
+    pub const frintp: u32 = 0x1E24C000;
+    pub const frintm: u32 = 0x1E254000;
+    pub const frintz: u32 = 0x1E25C000;
+    pub fn f1(base: u32, tp: ir.Type, d: u5, n: u5) u32 {
+        return rr(base | ft(tp), d, n);
+    }
+    /// cnt v<d>.8b, v<n>.8b / addv b<d>, v<n>.8b.
+    pub const cnt_8b: u32 = 0x0E205800;
+    pub const addv_8b: u32 = 0x0E31B800;
     pub fn blr(n: u5) u32 {
         return 0xD63F0000 | u(n) << 5;
     }
@@ -553,6 +606,60 @@ fn cplan(c: *const Consts, x: CbrOp) CPlan {
     return .reg;
 }
 
+/// The low 32 bits, sign-extended.
+fn low32(k: i64) i32 {
+    return @truncate(k);
+}
+
+/// How an integer comparison (`cbr`, `cmp`) of either width is lowered: `cplan`, or its 32-bit
+/// form, whose immediates are the sign-extended low halves.
+fn cmpPlan(c: *const Consts, x: anytype) CPlan {
+    if (!x.w32) return cplan(c, .{ .cond = x.cond, .a = x.a, .b = x.b, .then = 0, .@"else" = 0 });
+    const ka = c.get(x.a);
+    const kb = c.get(x.b);
+    if (ka != null and kb != null) return .{ .static = ir.cond32(x.cond, ka.?, kb.?) };
+    if (kb) |k| if (addImm(low32(k))) |ai| return .{ .imm = .{ .v = x.a, .cond = condOf(x.cond), .ai = ai } };
+    if (ka) |k| if (addImm(low32(k))) |ai| return .{ .imm = .{ .v = x.b, .cond = condOf(swapped(x.cond)), .ai = ai } };
+    return .reg;
+}
+
+const IntOp = @FieldType(ir.Op, "int");
+
+/// How an `int` op is lowered. `imm`: the constant operand is folded and `v` is read.
+const IPlan = union(enum) { konst: i64, imm: struct { v: ir.VReg, k: i64 }, reg };
+fn intPlan(c: *const Consts, x: IntOp) IPlan {
+    const ka = c.get(x.a);
+    const kb = c.get(x.b);
+    if (ka != null and kb != null) {
+        const a = ka.?;
+        const b = kb.?;
+        const traps = switch (x.op) {
+            .sdiv32, .srem32 => low32(b) == 0 or (low32(a) == std.math.minInt(i32) and low32(b) == -1),
+            .udiv32, .urem32 => low32(b) == 0,
+            .udiv, .urem => b == 0,
+            else => false,
+        };
+        if (!traps) return .{ .konst = ir.intArith(x.op, a, b) };
+    }
+    if (kb) |k| if (intImm(x.op, k)) return .{ .imm = .{ .v = x.a, .k = k } };
+    if (ka) |k| switch (x.op) {
+        .add32, .mul32 => if (intImm(x.op, k)) return .{ .imm = .{ .v = x.b, .k = k } },
+        else => {},
+    };
+    return .reg;
+}
+/// Whether `b == k` folds into `op`: an add/sub immediate, a count, or a power of two that is
+/// multiplied or (unsigned) divided by.
+fn intImm(op: ir.IntOp, k: i64) bool {
+    return switch (op) {
+        .add32, .sub32 => addImm(low32(k)) != null,
+        .shl32, .shr32, .sar32, .rotl32, .rotr32, .rotl, .rotr => true,
+        .mul32, .udiv32, .urem32 => @popCount(@as(u32, @bitCast(low32(k)))) == 1,
+        .udiv, .urem => @popCount(@as(u64, @bitCast(k))) == 1,
+        .sdiv32, .srem32 => false,
+    };
+}
+
 const LogImm = struct { n: u1, immr: u6, imms: u6 };
 /// 64-bit bitmask immediate of `v` (same result as `a64.logicalImm(v, true)`, loop-free): `v`
 /// repeats an element of 2..64 bits holding one (rotated) run of ones, so it has 128 / size
@@ -627,6 +734,18 @@ inline fn planOf(m: u8, c: *const Consts, x: ArithOp) APlan {
     return .{ .reg = .{ .za = m & 1 == 0, .zb = m & 2 == 0 } };
 }
 
+/// The value of an integer `un` of a known operand.
+fn unConst(c: *const Consts, x: @FieldType(ir.Op, "un")) ?i64 {
+    if (!x.op.isInt()) return null;
+    const k = c.get(x.src) orelse return null;
+    return @bitCast(@as(u64, @truncate(ir.unary(x.op, .i64, @as(u64, @bitCast(k))))));
+}
+
+/// The displacement of an indexed memory op with a known index.
+fn foldedIndex(c: *const Consts, x: anytype) ?i64 {
+    return std.math.add(i64, c.get(x.index) orelse return null, x.disp) catch null;
+}
+
 /// The analysis of `o` at the constant state `an.cs`, in one dispatch: returns the operand
 /// slots read from registers (uses not folded into immediates, xzr or constant results; bit
 /// 0/1 = first/second operand (`a`/`b`, `src`, `base` then `src` for stores); plus `plan_*`
@@ -687,15 +806,55 @@ inline fn analyze(o: *const ir.Op, an: *Analysis, ctx: anytype) ra.Error!u8 {
             c.set(x.dst, null);
             return m;
         },
-        .cbr => |x| {
-            const m: u8 = switch (cplan(c, x)) {
+        inline .cbr, .cmp => |x, tag| {
+            const p = cmpPlan(c, x);
+            const m: u8 = switch (p) {
                 .static => 0,
                 .reg => 3,
-                inline .imm, .zero => |p| if (p.v == x.a) 1 else 2,
+                inline .imm, .zero => |q| if (q.v == x.a) 1 else 2,
             };
             if (m & 1 != 0) try U.gp(needs, ctx, x.a);
             if (m & 2 != 0) try U.gp(needs, ctx, x.b);
+            if (tag == .cmp) {
+                try ctx.defAs(x.dst, false);
+                c.set(x.dst, if (p == .static) @intFromBool(p.static) else null);
+            }
             return m;
+        },
+        .int => |x| {
+            const p = intPlan(c, x);
+            switch (p) {
+                .konst => {},
+                .imm => |q| try U.gp(needs, ctx, q.v),
+                .reg => for ([2]ir.VReg{ x.a, x.b }) |v| if (!c.zero(v)) try U.gp(needs, ctx, v),
+            }
+            try ctx.defAs(x.dst, false);
+            c.set(x.dst, if (p == .konst) p.konst else null);
+        },
+        .un => |x| {
+            const k = unConst(c, x);
+            const src = x.op.from(x.ty);
+            if (k == null and !(src == .i64 and c.zero(x.src))) try U.typed(needs, ctx, x.src, src);
+            try ctx.defAs(x.dst, x.op.to(x.ty) != .i64);
+            c.set(x.dst, k);
+        },
+        .sel => |x| {
+            try U.gp(needs, ctx, x.c);
+            for ([2]ir.VReg{ x.a, x.b }) |v| if (x.ty != .i64 or !c.zero(v)) try U.typed(needs, ctx, v, x.ty);
+            try ctx.defAs(x.dst, x.ty != .i64);
+            c.set(x.dst, null);
+        },
+        .loadx => |x| {
+            try U.gp(needs, ctx, x.base);
+            if (foldedIndex(c, x) == null) try U.gp(needs, ctx, x.index);
+            try ctx.defAs(x.dst, x.ty != .i64);
+            c.set(x.dst, null);
+        },
+        .storex => |x| {
+            try U.gp(needs, ctx, x.base);
+            if (foldedIndex(c, x) == null) try U.gp(needs, ctx, x.index);
+            if (x.ty == .i64 and c.zero(x.src)) return 0;
+            try U.typed(needs, ctx, x.src, x.ty);
         },
         .load => |x| {
             // (A frame slot's address is the stack pointer plus a constant.)
@@ -773,8 +932,22 @@ inline fn analyze(o: *const ir.Op, an: *Analysis, ctx: anytype) ra.Error!u8 {
 /// Reports every operand of `o` (lowered: no block arguments).
 inline fn forUses(o: *const ir.Op, ctx: anytype) void {
     switch (o.*) {
-        inline .copy, .cvt, .splat, .extract => |x| ctx.use(x.src),
+        inline .copy, .cvt, .splat, .extract, .un => |x| ctx.use(x.src),
         .load => |x| ctx.use(x.base),
+        .sel => |x| {
+            ctx.use(x.c);
+            ctx.use(x.a);
+            ctx.use(x.b);
+        },
+        .loadx => |x| {
+            ctx.use(x.base);
+            ctx.use(x.index);
+        },
+        .storex => |x| {
+            ctx.use(x.base);
+            ctx.use(x.index);
+            ctx.use(x.src);
+        },
         .ret => |v| ctx.use(v),
         .ret2 => |x| {
             ctx.use(x.a);
@@ -784,7 +957,7 @@ inline fn forUses(o: *const ir.Op, ctx: anytype) void {
             ctx.use(x.base);
             ctx.use(x.src);
         },
-        inline .arith, .cbr, .typed, .fcmp => |x| {
+        inline .arith, .cbr, .typed, .fcmp, .int, .cmp => |x| {
             ctx.use(x.a);
             ctx.use(x.b);
         },
@@ -936,7 +1109,18 @@ fn Source(comptime class: ?rc.Class) type {
                 // Uses selected by `m`, then the definition; pure definitions of unneeded
                 // vregs (emitted as nothing) report neither.
                 switch (o.*) {
-                    .br, .@"const", .arith, .cbr, .slot, .addr, .landingpad => {},
+                    .br, .@"const", .arith, .cbr, .slot, .addr, .landingpad, .int, .cmp => {},
+                    .un => |x| if (needs[x.dst]) {
+                        if (x.op.from(x.ty) != .i64) try collector.use(x.src);
+                        if (x.op.to(x.ty) != .i64) try collector.def(x.dst);
+                    },
+                    .sel => |x| if (needs[x.dst] and x.ty != .i64) {
+                        try collector.use(x.a);
+                        try collector.use(x.b);
+                        try collector.def(x.dst);
+                    },
+                    .loadx => |x| if (needs[x.dst] and x.ty != .i64) try collector.def(x.dst),
+                    .storex => |x| if (x.ty != .i64) try collector.use(x.src),
                     .call => |x| {
                         for (x.args) |v| if (rc.classOf(types[v]) == .fp) try collector.use(v);
                         if (x.ret_ty != .i64 and needs[x.dst]) try collector.def(x.dst);
@@ -1057,6 +1241,8 @@ fn Emitter(comptime Asm: type) type {
         pre: []const u32,
         labels: []const a64.Label,
         cur: usize = 0,
+        /// Condition set by the previous op, a compare whose only reader is the current one (`fuses`).
+        flags: ?u4 = null,
 
         inline fn w(e: *const Self, x: u32) !void {
             try e.a.word(x);
@@ -1358,6 +1544,199 @@ fn Emitter(comptime Asm: type) type {
             try e.w(enc.rrr(enc.add_r, d, d, s1));
         }
 
+        /// Compares for `cmp` or `cbr` (not static): the condition the flags then hold.
+        fn compare(e: *const Self, x: anytype, p: CPlan) !u4 {
+            const wide = !x.w32;
+            const word, const c: u4 = switch (p) {
+                .static => unreachable,
+                .reg => .{ enc.cmpReg(try e.get(x.a, s0, true), try e.get(x.b, s1, true)), condOf(x.cond) },
+                .imm => |q| .{ enc.cmpImm(q.ai.sub, try e.get(q.v, s0, false), q.ai.imm, q.ai.sh), q.cond },
+                .zero => |q| .{ enc.cmpImm(false, try e.get(q.v, s0, false), 0, 0), if (q.nz) enc.ne else enc.eq },
+            };
+            try e.w(if (wide) word else enc.w32(word));
+            return c;
+        }
+        fn fcond(c: ir.FCond) u4 {
+            // Unordered sets C and V: mi/ls/gt/ge are false, ne is true (IR semantics).
+            return switch (c) {
+                .eq => enc.eq,
+                .ne => enc.ne,
+                .lt => enc.mi,
+                .le => enc.ls,
+                .gt => enc.gt,
+                .ge => enc.ge,
+            };
+        }
+        /// Whether `ops[1]` is the only reader of the scalar compare `ops[0]` and takes its flags:
+        /// a `cbr` on the result being (non)zero, or a `sel` on it.
+        fn fuses(cs: *const Consts, an: *Analysis, ops: []const ir.Op) !bool {
+            const d = switch (ops[0]) {
+                .cmp => |x| if (cmpPlan(cs, x) == .static) return false else x.dst,
+                .fcmp => |x| if (x.ty.isVector()) return false else x.dst,
+                else => return false,
+            };
+            if (ops.len < 2) return false;
+            const reads = switch (ops[1]) {
+                .cbr => |x| x.a == d and x.b != d and (x.cond == .ne or x.cond == .eq) and cs.zero(x.b),
+                .sel => |x| x.c == d and x.a != d and x.b != d,
+                else => false,
+            };
+            return reads and try an.useCount(d) == 1;
+        }
+        fn int(e: *const Self, cs: *const Consts, x: IntOp) !void {
+            const d = e.dst(x.dst);
+            const wide = !x.op.is32();
+            const p = intPlan(cs, x);
+            switch (p) {
+                .konst => |k| try e.movImm(d, @bitCast(k)),
+                .imm => |q| {
+                    const n = try e.get(q.v, s0, false);
+                    const width: u7 = if (wide) 64 else 32;
+                    const cnt: u6 = @intCast(q.k & (width - 1));
+                    const log2: u6 = @intCast(@ctz(q.k) & (width - 1));
+                    try e.w(switch (x.op) {
+                        .add32, .sub32 => blk: {
+                            const ai = addImm(low32(if (x.op == .sub32) 0 -% q.k else q.k)).?;
+                            break :blk enc.w32(enc.addImm(ai.sub, d, n, ai.imm, ai.sh));
+                        },
+                        .mul32 => enc.shiftImm32(.shl, d, n, @intCast(log2)),
+                        .shl32 => enc.shiftImm32(.shl, d, n, @intCast(cnt)),
+                        .shr32 => enc.shiftImm32(.shr, d, n, @intCast(cnt)),
+                        .sar32 => enc.shiftImm32(.sar, d, n, @intCast(cnt)),
+                        .rotr32, .rotr => enc.rorImm(wide, d, n, cnt),
+                        .rotl32, .rotl => enc.rorImm(wide, d, n, @intCast((width - cnt) & (width - 1))),
+                        .udiv32 => enc.shiftImm32(.shr, d, n, @intCast(log2)),
+                        .udiv => enc.shiftImm(.shr, d, n, log2),
+                        .urem32, .urem => blk: {
+                            const m = (@as(u64, 1) << log2) - 1;
+                            break :blk if (m == 0) enc.movw(enc.movz, d, 0, 0) else enc.logImm(enc.and_i, d, n, bitmask(m).?);
+                        },
+                        .sdiv32, .srem32 => unreachable,
+                    });
+                },
+                .reg => {
+                    const a = if (cs.zero(x.a)) zr else try e.get(x.a, s0, true);
+                    var b = if (cs.zero(x.b)) zr else try e.get(x.b, s1, true);
+                    const base: u32 = switch (x.op) {
+                        .add32 => enc.add_r,
+                        .sub32 => enc.sub_r,
+                        .mul32 => enc.mul,
+                        .shl32 => enc.lslv,
+                        .shr32 => enc.lsrv,
+                        .sar32 => enc.asrv,
+                        .rotr32, .rotr => enc.rorv,
+                        .rotl32, .rotl => blk: {
+                            try e.w(enc.rrr(enc.sub_r, s1, zr, b)); // rotl n = rotr -n
+                            b = s1;
+                            break :blk enc.rorv;
+                        },
+                        .sdiv32, .srem32 => enc.sdiv,
+                        .udiv32, .urem32, .udiv, .urem => enc.udiv,
+                    };
+                    const rem = x.op == .srem32 or x.op == .urem32 or x.op == .urem;
+                    const word = enc.rrr(base, if (rem) s2 else d, a, b);
+                    try e.w(if (wide) word else enc.w32(word));
+                    if (rem) {
+                        const back = enc.madd(true, d, s2, b, a); // a - quotient * b
+                        try e.w(if (wide) back else enc.w32(back));
+                    }
+                },
+            }
+            try e.put(x.dst, d);
+        }
+        fn unary(e: *const Self, cs: *const Consts, x: @FieldType(ir.Op, "un")) !void {
+            if (unConst(cs, x)) |k| {
+                const d = e.dst(x.dst);
+                try e.movImm(d, @bitCast(k));
+                return e.put(x.dst, d);
+            }
+            if (x.op.isFloat()) {
+                const n = try e.fget(x.src, fs0);
+                const d = e.fdst(x.dst, fs0);
+                try e.w(enc.f1(switch (x.op) {
+                    .sqrt => enc.fsqrt,
+                    .abs => enc.fabs,
+                    .neg => enc.fneg,
+                    .ceil => enc.frintp,
+                    .floor => enc.frintm,
+                    .trunc => enc.frintz,
+                    .nearest => enc.frintn,
+                    else => unreachable,
+                }, x.ty, d, n));
+                return e.fput(x.dst, d);
+            }
+            if (x.op == .bits) {
+                const d = e.dst(x.dst);
+                try e.w(enc.fmovToGp(x.ty, d, try e.fget(x.src, fs0)));
+                return e.put(x.dst, d);
+            }
+            const n = if (cs.zero(x.src)) zr else try e.get(x.src, s0, true);
+            if (x.op == .frombits) {
+                const d = e.fdst(x.dst, fs0);
+                try e.w(enc.fmovFromGp(x.ty, d, n));
+                return e.fput(x.dst, d);
+            }
+            const d = e.dst(x.dst);
+            switch (x.op) {
+                .zext32 => try e.w(enc.w32(enc.mov(d, n))),
+                .sext8 => try e.w(enc.rr(enc.sxtb, d, n)),
+                .sext16 => try e.w(enc.rr(enc.sxth, d, n)),
+                .sext32 => try e.w(enc.rr(enc.sxtw, d, n)),
+                .clz32 => try e.w(enc.w32(enc.rr(enc.clz, d, n))),
+                .clz => try e.w(enc.rr(enc.clz, d, n)),
+                .ctz32 => {
+                    try e.w(enc.w32(enc.rr(enc.rbit, d, n)));
+                    try e.w(enc.w32(enc.rr(enc.clz, d, d)));
+                },
+                .ctz => {
+                    try e.w(enc.rr(enc.rbit, d, n));
+                    try e.w(enc.rr(enc.clz, d, d));
+                },
+                .popcnt32, .popcnt => {
+                    try e.w(enc.fmovFromGp(if (x.op == .popcnt) .f64 else .f32, fs0, n));
+                    try e.w(enc.rr(enc.cnt_8b, fs0, fs0));
+                    try e.w(enc.rr(enc.addv_8b, fs0, fs0));
+                    try e.w(enc.fmovToGp(.f32, d, fs0));
+                },
+                else => unreachable,
+            }
+            try e.put(x.dst, d);
+        }
+        fn sel(e: *Self, cs: *const Consts, x: @FieldType(ir.Op, "sel")) !void {
+            const cond = e.flags orelse blk: {
+                try e.w(enc.cmpImm(false, try e.get(x.c, s0, false), 0, 0));
+                break :blk enc.ne;
+            };
+            e.flags = null;
+            if (x.ty == .i64) {
+                const a = if (cs.zero(x.a)) zr else try e.get(x.a, s0, true);
+                const b = if (cs.zero(x.b)) zr else try e.get(x.b, s1, true);
+                const d = e.dst(x.dst);
+                try e.w(enc.csel(d, a, b, cond));
+                return e.put(x.dst, d);
+            }
+            const a = try e.fget(x.a, fs0);
+            const b = try e.fget(x.b, fs1);
+            const d = e.fdst(x.dst, fs0);
+            try e.w(enc.fcsel(x.ty, d, a, b, cond));
+            try e.fput(x.dst, d);
+        }
+        /// Base register, displacement and, with a zero displacement, index register of an indexed memory op
+        /// (x16 stays free for the stored value).
+        const Indexed = struct { base: u5, disp: i64 = 0, index: ?u5 = null };
+        fn indexed(e: *const Self, cs: *const Consts, x: anytype) !Indexed {
+            if (foldedIndex(cs, x)) |disp| return .{ .base = try e.get(x.base, s1, false), .disp = disp };
+            const b = try e.get(x.base, s1, false);
+            const i = try e.get(x.index, s2, true);
+            if (x.disp == 0) return .{ .base = b, .index = i };
+            try e.w(enc.rrr(enc.add_r, s1, b, i));
+            return .{ .base = s1, .disp = x.disp };
+        }
+        fn memIndexed(e: *const Self, load: bool, k: enc.Mem, rt: u5, m: Indexed) !void {
+            if (m.index) |i| return e.w(enc.ldstReg(load, k, rt, m.base, i));
+            try e.mem(load, k, rt, m.base, m.disp);
+        }
+
         // ---- branches ----
         const reach: u32 = (1 << 18) - 16;
         /// The b.cond/cbz range (±1 MiB) may not reach block `target` (`labels.len` = epilog).
@@ -1643,8 +2022,8 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                     if (live == 0) break :count;
                 }
                 const d = switch (o.*) {
-                    inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract, .slot, .addr, .landingpad => |x| x.dst,
-                    .store, .br, .cbr, .bra, .cbra, .ret, .ret2 => continue,
+                    inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract, .slot, .addr, .landingpad, .int, .un, .cmp, .sel, .loadx => |x| x.dst,
+                    .store, .storex, .br, .cbr, .bra, .cbra, .ret, .ret2 => continue,
                 };
                 if (an.cs.gen[d] != global) continue;
                 ndefs[d] += 1;
@@ -2152,25 +2531,76 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                     if (an.needs[x.dst]) try e.put(x.dst, 0);
                 },
                 .br => |tg| try e.jump(tg),
-                .cbr => |x| {
-                    const p = cplan(cs, x);
+                .int => |x| {
+                    if (an.needs[x.dst]) try e.int(cs, x);
+                    const p = intPlan(cs, x);
+                    cs.set(x.dst, if (p == .konst) p.konst else null);
+                },
+                .un => |x| {
+                    if (an.needs[x.dst]) try e.unary(cs, x);
+                    cs.set(x.dst, unConst(cs, x));
+                },
+                .cmp => |x| {
+                    const p = cmpPlan(cs, x);
+                    if (p == .static) {
+                        cs.set(x.dst, @intFromBool(p.static));
+                        if (an.needs[x.dst]) {
+                            const d = e.dst(x.dst);
+                            try e.movImm(d, @intFromBool(p.static));
+                            try e.put(x.dst, d);
+                        }
+                    } else if (try E.fuses(cs, &an, blk.ops.items[op_i..])) {
+                        cs.set(x.dst, null);
+                        e.flags = try e.compare(x, p);
+                    } else {
+                        if (an.needs[x.dst]) {
+                            const c = try e.compare(x, p);
+                            const d = e.dst(x.dst);
+                            try e.w(enc.cset(d, c));
+                            try e.put(x.dst, d);
+                        }
+                        cs.set(x.dst, null);
+                    }
+                },
+                .sel => |x| {
+                    if (an.needs[x.dst]) try e.sel(cs, x);
+                    e.flags = null;
+                    cs.set(x.dst, null);
+                },
+                .loadx => |x| {
+                    const m = try e.indexed(cs, x);
+                    if (x.ty == .i64) {
+                        const d = e.dst(x.dst);
+                        try e.memIndexed(true, enc.memOfWidth(x.width, x.signed), d, m);
+                        try e.put(x.dst, d);
+                    } else {
+                        const d = e.fdst(x.dst, fs0);
+                        try e.memIndexed(true, enc.memOf(x.ty), d, m);
+                        try e.fput(x.dst, d);
+                    }
+                    cs.set(x.dst, null);
+                },
+                .storex => |x| {
+                    const m = try e.indexed(cs, x);
+                    if (x.ty == .i64) {
+                        const src = if (cs.zero(x.src)) zr else try e.get(x.src, s0, true);
+                        try e.memIndexed(false, enc.memOfWidth(x.width, false), src, m);
+                    } else try e.memIndexed(false, enc.memOf(x.ty), try e.fget(x.src, fs0), m);
+                },
+                .cbr => |x| if (e.flags) |c| {
+                    e.flags = null;
+                    // The branch reads `flags != 0` (or `== 0`).
+                    if (x.then == x.@"else") try e.jump(x.then) else try e.branch2(.{ .cond = if (x.cond == .ne) c else c ^ 1 }, x.then, x.@"else");
+                } else {
+                    const p = cmpPlan(cs, x);
                     if (p == .static) {
                         try e.jump(if (p.static) x.then else x.@"else");
                     } else if (x.then == x.@"else") {
                         try e.jump(x.then);
                     } else {
                         const br: Br = switch (p) {
-                            .static => unreachable,
-                            .reg => blk: {
-                                try e.w(enc.cmpReg(try e.get(x.a, s0, true), try e.get(x.b, s1, true)));
-                                break :blk .{ .cond = condOf(x.cond) };
-                            },
-                            .imm => |q| blk: {
-                                const r = try e.get(q.v, s0, false);
-                                try e.w(enc.cmpImm(q.ai.sub, r, q.ai.imm, q.ai.sh));
-                                break :blk .{ .cond = q.cond };
-                            },
                             .zero => |q| .{ .cbz = .{ .nz = q.nz, .r = try e.get(q.v, s0, false) } },
+                            else => .{ .cond = try e.compare(x, p) },
                         };
                         try e.branch2(br, x.then, x.@"else");
                     }
@@ -2309,7 +2739,10 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                 },
                 .fcmp => |x| {
                     cs.set(x.dst, null);
-                    if (an.needs[x.dst]) {
+                    if (try E.fuses(cs, &an, blk.ops.items[op_i..])) {
+                        try e.w(enc.fcmp(x.ty, try e.fget(x.a, fs0), try e.fget(x.b, fs1)));
+                        e.flags = E.fcond(x.cond);
+                    } else if (an.needs[x.dst]) {
                         const va = try e.fget(x.a, fs0);
                         const vb = try e.fget(x.b, fs1);
                         if (x.ty.isVector()) {
@@ -2319,15 +2752,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                         } else {
                             try e.w(enc.fcmp(x.ty, va, vb));
                             const d = e.dst(x.dst);
-                            // Unordered sets C and V: mi/ls/gt/ge are false, ne is true (IR semantics).
-                            try e.w(enc.cset(d, switch (x.cond) {
-                                .eq => enc.eq,
-                                .ne => enc.ne,
-                                .lt => enc.mi,
-                                .le => enc.ls,
-                                .gt => enc.gt,
-                                .ge => enc.ge,
-                            }));
+                            try e.w(enc.cset(d, E.fcond(x.cond)));
                             try e.put(x.dst, d);
                         }
                     }
@@ -2421,7 +2846,8 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
     if (uw) |u| for (u.calls.items) |*c| if (c.pad != unwind.no_pad) {
         c.pad = a.buf.labelOffset(labels[c.pad]).? - fstart;
     };
-    return .{ .spills = res.spills + if (fres) |r| r.spills else 0, .slots = gslots + fslots };
+    const record: u32 = if (frameless) 0 else pair_bytes * @as(u32, @intCast(1 + (saved.len + 1) / 2));
+    return .{ .spills = res.spills + if (fres) |r| r.spills else 0, .slots = gslots + fslots, .frame = record + frame };
 }
 
 /// IR -> bytes in `cb` (finalized), with validation on.

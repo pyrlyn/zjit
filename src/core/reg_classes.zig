@@ -106,7 +106,7 @@ fn buildInput(comptime compact: bool, A: std.mem.Allocator, f: *const ir.Func, t
             .call => |c| c.args.len + 2,
             .bra => |c| c.args.len,
             .cbra => |c| 2 + c.then_args.len + c.else_args.len,
-            else => 3,
+            else => 4,
         };
         nsucc += switch (blk.ops.items[blk.ops.items.len - 1]) {
             .br => 1,
@@ -163,7 +163,7 @@ fn buildInput(comptime compact: bool, A: std.mem.Allocator, f: *const ir.Func, t
                     p.add(x.src);
                     def = x.dst;
                 },
-                inline .cvt, .splat, .extract => |x| {
+                inline .cvt, .splat, .extract, .un => |x| {
                     p.add(x.src);
                     def = x.dst;
                 },
@@ -179,7 +179,23 @@ fn buildInput(comptime compact: bool, A: std.mem.Allocator, f: *const ir.Func, t
                     p.add(x.a);
                     p.add(x.b);
                 },
-                inline .arith, .typed, .fcmp => |x| {
+                .sel => |x| {
+                    p.add(x.c);
+                    p.add(x.a);
+                    p.add(x.b);
+                    def = x.dst;
+                },
+                .loadx => |x| {
+                    p.add(x.base);
+                    p.add(x.index);
+                    def = x.dst;
+                },
+                .storex => |x| {
+                    p.add(x.base);
+                    p.add(x.index);
+                    p.add(x.src);
+                },
+                inline .arith, .typed, .fcmp, .int, .cmp => |x| {
                     p.add(x.a);
                     p.add(x.b);
                     def = x.dst;
@@ -357,7 +373,10 @@ fn Source(comptime class: ?Class, comptime typed: bool) type {
                 }
                 if (sh.nuses != 0) {
                     try c.use(ir.Shape.vreg(o, sh.use[0]));
-                    if (sh.nuses == 2) try c.use(ir.Shape.vreg(o, sh.use[1]));
+                    if (sh.nuses >= 2) {
+                        try c.use(ir.Shape.vreg(o, sh.use[1]));
+                        if (sh.nuses == 3) try c.use(ir.Shape.vreg(o, sh.use[2]));
+                    }
                 }
                 if (sh.has_def) {
                     const d = ir.Shape.vreg(o, sh.def);

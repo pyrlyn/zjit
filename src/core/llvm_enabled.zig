@@ -65,7 +65,8 @@ pub fn prepare(gpa: std.mem.Allocator, f: *const ir.Func, options: api.Options, 
     for (f.blocks.items) |block| {
         if (block.params.len != 0) return error.UnsupportedIr;
         for (block.ops.items) |op| switch (op) {
-            .@"const", .copy, .arith, .br, .cbr, .ret => {},
+            .@"const", .copy, .arith, .br, .ret => {},
+            .cbr => |x| if (x.w32) return error.UnsupportedIr,
             else => return error.UnsupportedIr,
         };
     }

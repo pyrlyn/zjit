@@ -376,10 +376,24 @@ pub fn countOps(f: *const ir.Func) u32 {
 pub fn mapUses(op: *ir.Op, a: std.mem.Allocator, map: []const ir.VReg) std.mem.Allocator.Error!void {
     switch (op.*) {
         .@"const", .fconst, .br, .slot, .addr, .landingpad => {},
-        .copy => |*x| x.src = map[x.src],
-        .arith => |*x| {
+        inline .copy, .un => |*x| x.src = map[x.src],
+        inline .arith, .int, .cmp => |*x| {
             x.a = map[x.a];
             x.b = map[x.b];
+        },
+        .sel => |*x| {
+            x.c = map[x.c];
+            x.a = map[x.a];
+            x.b = map[x.b];
+        },
+        .loadx => |*x| {
+            x.base = map[x.base];
+            x.index = map[x.index];
+        },
+        .storex => |*x| {
+            x.base = map[x.base];
+            x.index = map[x.index];
+            x.src = map[x.src];
         },
         .load => |*x| x.base = map[x.base],
         .store => |*x| {

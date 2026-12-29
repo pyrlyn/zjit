@@ -37,6 +37,19 @@
 //! `div`/`min`/`max` are float-only; `and`/`or`/`xor` integer-vector-only. Vector integer lanes
 //! wrap; `splat.v4i32` truncates the i64, `extract.v4i32` sign-extends.
 //!
+//! Machine integer and bit ops (typed functions; `opt` leaves functions that use them unchanged). The 32-bit
+//! forms read the low 32 bits of their operands and zero-extend the result:
+//!   vD = add32|sub32|mul32|shl32|shr32|sar32|rotl32|rotr32|rotl|rotr vA vB   (counts mod the width)
+//!   vD = sdiv32|srem32|udiv32|urem32|udiv|urem vA vB
+//!   vD = zext32|sext8|sext16|sext32|clz32|ctz32|popcnt32|clz|ctz|popcnt vA
+//!   vD = <sqrt|abs|neg|ceil|floor|trunc|nearest>.<f32|f64> vA
+//!   vD = bits.<f32|f64> vA         vD = frombits.<f32|f64> vA   (raw bits <-> i64, f32 zero-extended)
+//!   vD = cmp <cond> vA vB          vD = cmp32 <cond> vA vB      (i64 0/1)
+//!   vD = sel[.<type>] vC vA vB     (vA when vC != 0, else vB)
+//!   vD = loadx[.<suffix>] vA vI <disp>    storex[.<suffix>] vA vI <disp> vB   (memory at vA+vI+disp,
+//!                                  suffixes as for load / store)
+//!   cbr32 <cond> vA vB <then> <else>      (compares the low 32 bits)
+//!
 //! Object code (docs/OBJECT_FILES.md): ops that need a stack frame, a symbol table or a
 //! linker. A function that uses them is compiled into an `object.Module`, not run by the JIT
 //! (its relocations are left for the linker) and not optimized (`opt` leaves it unchanged).
@@ -159,6 +172,75 @@ pub const max_text_vregs = 1 << 20;
 /// `shl/shr/sar` mask the count to 6 bits; `sdiv/srem` truncate toward zero and are
 /// undefined (trap in generated code) for a zero divisor or `minInt(i64) / -1`.
 pub const Arith = enum { add, sub, mul, @"and", @"or", xor, shl, shr, sar, sdiv, srem };
+/// Integer ops of the `int` op. The `32` forms read the low 32 bits of the operands and zero-extend the
+/// result. Shift and rotate counts are taken mod the width. Divisions are undefined (trap in generated
+/// code) for a zero divisor and `minInt / -1`.
+pub const IntOp = enum {
+    add32,
+    sub32,
+    mul32,
+    shl32,
+    shr32,
+    sar32,
+    rotl32,
+    rotr32,
+    sdiv32,
+    srem32,
+    udiv32,
+    urem32,
+    rotl,
+    rotr,
+    udiv,
+    urem,
+
+    pub fn is32(op: IntOp) bool {
+        return @backingInt(op) <= @backingInt(IntOp.urem32);
+    }
+    pub fn isDiv(op: IntOp) bool {
+        return switch (op) {
+            .sdiv32, .srem32, .udiv32, .urem32, .udiv, .urem => true,
+            else => false,
+        };
+    }
+};
+/// One-operand ops of the `un` op. The integer ones have `ty == .i64`; for `bits` and the float ones `ty`
+/// is the operand's float type, for `frombits` the result's. `clz`/`ctz` of 0 give the width;
+/// `ceil/floor/trunc/nearest` round to an integral value (`nearest`: ties to even).
+pub const UnOp = enum {
+    zext32,
+    sext8,
+    sext16,
+    sext32,
+    clz32,
+    ctz32,
+    popcnt32,
+    clz,
+    ctz,
+    popcnt,
+    bits,
+    frombits,
+    sqrt,
+    abs,
+    neg,
+    ceil,
+    floor,
+    trunc,
+    nearest,
+
+    /// `un` ops whose operand and result are floats of `ty`.
+    pub fn isFloat(op: UnOp) bool {
+        return @backingInt(op) >= @backingInt(UnOp.sqrt);
+    }
+    pub fn isInt(op: UnOp) bool {
+        return @backingInt(op) <= @backingInt(UnOp.popcnt);
+    }
+    pub fn from(op: UnOp, ty: Type) Type {
+        return if (op == .frombits) .i64 else ty;
+    }
+    pub fn to(op: UnOp, ty: Type) Type {
+        return if (op == .bits) .i64 else ty;
+    }
+};
 /// Width of an integer `load`/`store` (only with `ty == .i64`). Narrow loads zero-extend, or
 /// sign-extend with `signed`; narrow stores write the low bits.
 pub const Width = enum(u8) {
@@ -300,8 +382,18 @@ pub const Op = union(enum) {
     /// exception object the personality passes (x0 / rax). `catch_all` stops the unwinding
     /// here; otherwise the pad is a cleanup that resumes it.
     landingpad: struct { dst: VReg, catch_all: bool = false },
+    int: struct { op: IntOp, dst: VReg, a: VReg, b: VReg },
+    un: struct { op: UnOp, ty: Type = .i64, dst: VReg, src: VReg },
+    /// Integer comparison into 0/1; `w32` compares the low 32 bits.
+    cmp: struct { cond: CondCode, w32: bool = false, dst: VReg, a: VReg, b: VReg },
+    /// `c != 0 ? a : b` (both of `ty`, which is scalar).
+    sel: struct { ty: Type = .i64, dst: VReg, c: VReg, a: VReg, b: VReg },
+    /// `load` / `store` at `base + index + disp` (64-bit address arithmetic), scalar types only.
+    loadx: struct { dst: VReg, base: VReg, index: VReg, disp: i32, ty: Type = .i64, width: Width = .w64, signed: bool = false },
+    storex: struct { base: VReg, index: VReg, disp: i32, src: VReg, ty: Type = .i64, width: Width = .w64 },
     br: u32,
-    cbr: struct { cond: CondCode, a: VReg, b: VReg, then: u32, @"else": u32 },
+    /// `w32` compares the low 32 bits.
+    cbr: struct { cond: CondCode, a: VReg, b: VReg, then: u32, @"else": u32, w32: bool = false },
     /// `br` with block arguments.
     bra: struct { target: u32, args: []const VReg },
     /// `cbr` with block arguments on each edge.
@@ -318,7 +410,7 @@ pub const Op = union(enum) {
     }
     pub fn def(o: Op) ?VReg {
         return switch (o) {
-            inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract, .slot, .addr, .landingpad => |x| x.dst,
+            inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract, .slot, .addr, .landingpad, .int, .un, .cmp, .sel, .loadx => |x| x.dst,
             else => null,
         };
     }
@@ -326,8 +418,9 @@ pub const Op = union(enum) {
     pub fn numUses(o: Op) usize {
         return switch (o) {
             .@"const", .br, .fconst, .slot, .addr, .landingpad => 0,
-            .copy, .load, .cvt, .splat, .extract, .ret => 1,
-            .arith, .typed, .fcmp, .store, .cbr, .ret2 => 2,
+            .copy, .load, .cvt, .splat, .extract, .ret, .un => 1,
+            .arith, .typed, .fcmp, .store, .cbr, .ret2, .int, .cmp, .loadx => 2,
+            .sel, .storex => 3,
             .call => |x| x.args.len,
             .bra => |x| x.args.len,
             .cbra => |x| 2 + x.then_args.len + x.else_args.len,
@@ -339,17 +432,34 @@ pub const Op = union(enum) {
         std.debug.assert(buf.len >= o.numUses());
         return switch (o) {
             .@"const", .br, .fconst, .slot, .addr, .landingpad => buf[0..0],
-            .typed => |x| blk: {
+            inline .typed, .int, .cmp => |x| blk: {
                 buf[0] = x.a;
                 buf[1] = x.b;
                 break :blk buf[0..2];
+            },
+            .sel => |x| blk: {
+                buf[0] = x.c;
+                buf[1] = x.a;
+                buf[2] = x.b;
+                break :blk buf[0..3];
+            },
+            .loadx => |x| blk: {
+                buf[0] = x.base;
+                buf[1] = x.index;
+                break :blk buf[0..2];
+            },
+            .storex => |x| blk: {
+                buf[0] = x.base;
+                buf[1] = x.index;
+                buf[2] = x.src;
+                break :blk buf[0..3];
             },
             .fcmp => |x| blk: {
                 buf[0] = x.a;
                 buf[1] = x.b;
                 break :blk buf[0..2];
             },
-            inline .cvt, .splat, .extract => |x| blk: {
+            inline .cvt, .splat, .extract, .un => |x| blk: {
                 buf[0] = x.src;
                 break :blk buf[0..1];
             },
@@ -409,18 +519,18 @@ pub const Op = union(enum) {
 /// is mispredicted on most ops of mixed code).
 pub const Shape = struct {
     /// Byte offsets of the used vregs in the payload (`nuses` of them are valid).
-    use: [2]u8 = .{ 0, 0 },
+    use: [3]u8 = .{ 0, 0, 0 },
     /// Byte offset of the defined vreg in the payload (when `has_def`).
     def: u8 = 0,
     nuses: u8 = 0,
     has_def: bool = false,
     /// Variable operand list (`call`, `bra`, `cbra`): not described here.
     list: bool = false,
-    /// Neither a terminator nor a `list` op: `verify` only range-checks its vregs, the three
+    /// Neither a terminator nor a `list` op: `verify` only range-checks its vregs, the four
     /// at the offsets `check` (an op with fewer repeats one of them).
     plain: bool = false,
-    check: [3]u8 = .{ 0, 0, 0 },
-    /// False for the float and vector ops (`Func.isIntOnly`).
+    check: [4]u8 = .{ 0, 0, 0, 0 },
+    /// False for the float and vector ops and the ops only the typed compilers know (`Func.isIntOnly`).
     int: bool = true,
     /// Byte offset of the memory type of `load` / `store` in the payload, else `no_ty`.
     ty: u8 = no_ty,
@@ -446,7 +556,7 @@ pub const Shape = struct {
     pub inline fn of(o: *const Op) *const Shape {
         const sh = &shapes[@backingInt(std.meta.activeTag(o.*))];
         if (std.debug.runtime_safety and !sh.list) {
-            var buf: [2]VReg = undefined;
+            var buf: [3]VReg = undefined;
             const us = o.uses(&buf);
             std.debug.assert(us.len == sh.nuses);
             for (us, sh.use[0..us.len]) |u, off| std.debug.assert(u == vreg(o, off));
@@ -469,7 +579,7 @@ pub const shapes = blk: {
             if (@hasField(P, "args") or @hasField(P, "then_args")) {
                 sh.list = true;
             } else {
-                for ([_][]const u8{ "base", "src", "a", "b" }) |name| if (@hasField(P, name)) {
+                for ([_][]const u8{ "base", "index", "src", "c", "a", "b" }) |name| if (@hasField(P, name)) {
                     sh.use[sh.nuses] = @offsetOf(P, name);
                     sh.nuses += 1;
                 };
@@ -480,12 +590,14 @@ pub const shapes = blk: {
             }
         }
         const tag = @field(std.meta.Tag(Op), name_);
+        // `index` is a vreg only in the indexed memory ops.
+        if (tag == .slot) sh.nuses = 0;
         sh.plain = !sh.list and switch (tag) {
             .br, .cbr, .bra, .cbra, .ret, .ret2 => false,
             else => true,
         };
         if (sh.plain) {
-            var offs: [3]u8 = undefined;
+            var offs: [4]u8 = undefined;
             var k = 0;
             for (sh.use[0..sh.nuses]) |off| {
                 offs[k] = off;
@@ -499,7 +611,7 @@ pub const shapes = blk: {
             for (&sh.check, 0..) |*c, j| c.* = offs[if (j < k) j else 0];
         }
         sh.int = switch (tag) {
-            .fconst, .typed, .fcmp, .cvt, .splat, .extract => false,
+            .fconst, .typed, .fcmp, .cvt, .splat, .extract, .int, .un, .cmp, .sel, .loadx, .storex => false,
             else => true,
         };
         sh.ty = switch (tag) {
@@ -632,6 +744,9 @@ pub const Func = struct {
             // The passes merge, forward, hoist and delete memory accesses; a volatile one must stay as written.
             inline .load, .store => |x| if (x.width != .w64 or x.@"volatile") return true,
             .ret2 => return true,
+            // The passes do not know these.
+            .int, .un, .cmp, .sel, .loadx, .storex => return true,
+            .cbr => |x| if (x.w32) return true,
             else => {},
         };
         return false;
@@ -679,7 +794,7 @@ pub const Func = struct {
                 const sh = Shape.of(o);
                 if (sh.plain) {
                     // All in range iff the largest is: no branch on the kind of op.
-                    if (@max(Shape.vreg(o, sh.check[0]), Shape.vreg(o, sh.check[1]), Shape.vreg(o, sh.check[2])) >= n) return error.BadVReg;
+                    if (@max(Shape.vreg(o, sh.check[0]), Shape.vreg(o, sh.check[1]), Shape.vreg(o, sh.check[2]), Shape.vreg(o, sh.check[3])) >= n) return error.BadVReg;
                     continue;
                 }
                 switch (o.*) {
@@ -1125,6 +1240,50 @@ pub const Func = struct {
                         if (x.sret) try C.is(ty, required, x.params()[0], .i64);
                     }
                 },
+                inline .int, .cmp => |x| {
+                    if (V and (x.a >= n or x.b >= n or x.dst >= n)) return error.BadVReg;
+                    if (T) {
+                        _ = try set(ty, x.dst, .i64);
+                        try C.is(ty, required, x.a, .i64);
+                        try C.is(ty, required, x.b, .i64);
+                    }
+                },
+                .un => |x| {
+                    if (V and (x.src >= n or x.dst >= n)) return error.BadVReg;
+                    if (T) {
+                        if (if (x.op.isInt()) x.ty != .i64 else x.ty != .f32 and x.ty != .f64) return error.TypeMismatch;
+                        _ = try set(ty, x.dst, x.op.to(x.ty));
+                        try C.is(ty, required, x.src, x.op.from(x.ty));
+                    }
+                },
+                .sel => |x| {
+                    if (V and (x.c >= n or x.a >= n or x.b >= n or x.dst >= n)) return error.BadVReg;
+                    if (T) {
+                        if (x.ty.isVector()) return error.TypeMismatch;
+                        _ = try set(ty, x.dst, x.ty);
+                        try C.is(ty, required, x.c, .i64);
+                        try C.is(ty, required, x.a, x.ty);
+                        try C.is(ty, required, x.b, x.ty);
+                    }
+                },
+                .loadx => |x| {
+                    if (V and (x.base >= n or x.index >= n or x.dst >= n)) return error.BadVReg;
+                    if (T) {
+                        if (x.ty.isVector() or (x.width != .w64 and x.ty != .i64)) return error.TypeMismatch;
+                        _ = try set(ty, x.dst, x.ty);
+                        try C.is(ty, required, x.base, .i64);
+                        try C.is(ty, required, x.index, .i64);
+                    }
+                },
+                .storex => |x| {
+                    if (V and (x.base >= n or x.index >= n or x.src >= n)) return error.BadVReg;
+                    if (T) {
+                        if (x.ty.isVector() or (x.width != .w64 and x.ty != .i64)) return error.TypeMismatch;
+                        try C.is(ty, required, x.base, .i64);
+                        try C.is(ty, required, x.index, .i64);
+                        try C.is(ty, required, x.src, x.ty);
+                    }
+                },
                 inline .slot, .addr, .landingpad => |x| {
                     if (V and x.dst >= n) return error.BadVReg;
                     if (T) _ = try set(ty, x.dst, .i64);
@@ -1424,6 +1583,12 @@ pub const Func = struct {
                     .arith => |x| try out.print(gpa, "v{d} = {s} v{d} v{d}", .{ x.dst, @tagName(x.op), x.a, x.b }),
                     .load => |x| try out.print(gpa, "v{d} = load{s} v{d} {d}{s}", .{ x.dst, if (x.width == .w64) tySuffix(x.ty) else loadSuffix(x.width, x.signed), x.base, x.disp, volatileSuffix(x.@"volatile") }),
                     .store => |x| try out.print(gpa, "store{s} v{d} {d} v{d}{s}", .{ if (x.width == .w64) tySuffix(x.ty) else storeSuffix(x.width), x.base, x.disp, x.src, volatileSuffix(x.@"volatile") }),
+                    .int => |x| try out.print(gpa, "v{d} = {s} v{d} v{d}", .{ x.dst, @tagName(x.op), x.a, x.b }),
+                    .un => |x| try out.print(gpa, "v{d} = {s}{s} v{d}", .{ x.dst, @tagName(x.op), tySuffix(x.ty), x.src }),
+                    .cmp => |x| try out.print(gpa, "v{d} = cmp{s} {s} v{d} v{d}", .{ x.dst, if (x.w32) "32" else "", @tagName(x.cond), x.a, x.b }),
+                    .sel => |x| try out.print(gpa, "v{d} = sel{s} v{d} v{d} v{d}", .{ x.dst, tySuffix(x.ty), x.c, x.a, x.b }),
+                    .loadx => |x| try out.print(gpa, "v{d} = loadx{s} v{d} v{d} {d}", .{ x.dst, if (x.width == .w64) tySuffix(x.ty) else loadSuffix(x.width, x.signed), x.base, x.index, x.disp }),
+                    .storex => |x| try out.print(gpa, "storex{s} v{d} v{d} {d} v{d}", .{ if (x.width == .w64) tySuffix(x.ty) else storeSuffix(x.width), x.base, x.index, x.disp, x.src }),
                     .slot => |x| try out.print(gpa, "v{d} = slot {d}", .{ x.dst, x.index }),
                     .addr => |x| {
                         const s = f.symName(x.sym);
@@ -1474,7 +1639,7 @@ pub const Func = struct {
                     },
                     .landingpad => |x| try out.print(gpa, "v{d} = landingpad{s}", .{ x.dst, if (x.catch_all) ".catch" else "" }),
                     .br => |tg| try out.print(gpa, "br {s}", .{f.blockName(tg)}),
-                    .cbr => |x| try out.print(gpa, "cbr {s} v{d} v{d} {s} {s}", .{ @tagName(x.cond), x.a, x.b, f.blockName(x.then), f.blockName(x.@"else") }),
+                    .cbr => |x| try out.print(gpa, "cbr{s} {s} v{d} v{d} {s} {s}", .{ if (x.w32) "32" else "", @tagName(x.cond), x.a, x.b, f.blockName(x.then), f.blockName(x.@"else") }),
                     .ret => |v| try out.print(gpa, "ret v{d}", .{v}),
                     .ret2 => |x| try out.print(gpa, "ret2 v{d} v{d}", .{ x.a, x.b }),
                     .bra => |x| {
@@ -1800,7 +1965,8 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             var args: std.ArrayList(VReg) = .empty;
             while (it.next()) |a| try args.append(f.alloc(), try parseVReg(a));
             break :blk2 if (args.items.len == 0) .{ .br = tg } else .{ .bra = .{ .target = tg, .args = args.items } };
-        } else if (std.mem.eql(u8, first, "cbr")) blk2: {
+        } else if (std.mem.eql(u8, first, "cbr") or std.mem.eql(u8, first, "cbr32")) blk2: {
+            const w32 = first.len != 3;
             const c = std.meta.stringToEnum(CondCode, it.next() orelse return error.Syntax) orelse return error.Syntax;
             const a = try parseVReg(it.next());
             const b = try parseVReg(it.next());
@@ -1808,7 +1974,8 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             var ea: std.ArrayList(VReg) = .empty;
             const th = try edgeTarget(&names, f.alloc(), it.next(), &ta);
             const el = try edgeTarget(&names, f.alloc(), it.next(), &ea);
-            if (ta.items.len == 0 and ea.items.len == 0) break :blk2 .{ .cbr = .{ .cond = c, .a = a, .b = b, .then = th, .@"else" = el } };
+            if (ta.items.len == 0 and ea.items.len == 0) break :blk2 .{ .cbr = .{ .cond = c, .a = a, .b = b, .then = th, .@"else" = el, .w32 = w32 } };
+            if (w32) return error.Syntax;
             break :blk2 .{ .cbra = .{ .cond = c, .a = a, .b = b, .then = th, .@"else" = el, .then_args = ta.items, .else_args = ea.items } };
         } else if (std.mem.eql(u8, first, "ret"))
             .{ .ret = try parseVReg(it.next()) }
@@ -1822,6 +1989,14 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             const base = try parseVReg(it.next());
             const disp = try parseInt(i32, it.next());
             break :blk2 .{ .store = .{ .base = base, .disp = disp, .src = try parseVReg(it.next()), .ty = sty, .width = width } };
+        } else if (std.mem.eql(u8, splitMn(first)[0], "storex")) blk2: {
+            const sfx = splitMn(first)[1];
+            const width: Width = parseStoreWidth(sfx) orelse .w64;
+            const sty: Type = if (sfx.len == 0 or width != .w64) .i64 else try parseType(sfx);
+            const base = try parseVReg(it.next());
+            const index = try parseVReg(it.next());
+            const disp = try parseInt(i32, it.next());
+            break :blk2 .{ .storex = .{ .base = base, .index = index, .disp = disp, .src = try parseVReg(it.next()), .ty = sty, .width = width } };
         } else blk2: {
             const dst = try parseVReg(first);
             var dst2: VReg = no_vreg;
@@ -1845,6 +2020,20 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
                 if (sfx.len != 0 and !std.mem.eql(u8, sfx, "catch")) return error.Syntax;
                 break :blk2 .{ .landingpad = .{ .dst = dst, .catch_all = sfx.len != 0 } };
             }
+            if (std.mem.eql(u8, mn, "sel")) {
+                const c = try parseVReg(it.next());
+                const a = try parseVReg(it.next());
+                break :blk2 .{ .sel = .{ .ty = if (sfx.len == 0) .i64 else try parseType(sfx), .dst = dst, .c = c, .a = a, .b = try parseVReg(it.next()) } };
+            }
+            if (std.mem.eql(u8, mn, "loadx")) {
+                const width, const signed = parseLoadWidth(sfx) orelse .{ Width.w64, false };
+                const lty: Type = if (sfx.len == 0 or width != .w64) .i64 else try parseType(sfx);
+                const base = try parseVReg(it.next());
+                const index = try parseVReg(it.next());
+                break :blk2 .{ .loadx = .{ .dst = dst, .base = base, .index = index, .disp = try parseInt(i32, it.next()), .ty = lty, .width = width, .signed = signed } };
+            }
+            if (std.meta.stringToEnum(UnOp, mn)) |uop|
+                break :blk2 .{ .un = .{ .op = uop, .ty = if (sfx.len == 0) .i64 else try parseType(sfx), .dst = dst, .src = try parseVReg(it.next()) } };
             if (sfx.len != 0) {
                 if (std.mem.eql(u8, mn, "load")) {
                     const base = try parseVReg(it.next());
@@ -1907,6 +2096,15 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
                 const name = try parseSym(it.next());
                 const addend = if (it.next()) |tok| try parseInt(i32, tok) else 0;
                 break :blk2 .{ .addr = .{ .dst = dst, .sym = try f.symbol(name, false), .addend = addend } };
+            }
+            if (std.mem.eql(u8, mn, "cmp") or std.mem.eql(u8, mn, "cmp32")) {
+                const c = std.meta.stringToEnum(CondCode, it.next() orelse return error.Syntax) orelse return error.Syntax;
+                const a = try parseVReg(it.next());
+                break :blk2 .{ .cmp = .{ .cond = c, .w32 = mn.len != 3, .dst = dst, .a = a, .b = try parseVReg(it.next()) } };
+            }
+            if (std.meta.stringToEnum(IntOp, mn)) |iop| {
+                const a = try parseVReg(it.next());
+                break :blk2 .{ .int = .{ .op = iop, .dst = dst, .a = a, .b = try parseVReg(it.next()) } };
             }
             const ar = std.meta.stringToEnum(Arith, mn) orelse return error.Syntax;
             const a = try parseVReg(it.next());
@@ -1973,6 +2171,22 @@ pub fn interpretWithAllocator(gpa: std.mem.Allocator, f: *const Func, args: []co
                     const sz = if (x.width == .w64) x.ty.size() else x.width.bytes();
                     @memcpy(p[0..sz], std.mem.asBytes(&regs[x.src])[0..sz]);
                 },
+                .int => |x| regs[x.dst] = fromI(intArith(x.op, toI(regs[x.a]), toI(regs[x.b]))),
+                .un => |x| regs[x.dst] = unary(x.op, x.ty, regs[x.src]),
+                .cmp => |x| regs[x.dst] = @intFromBool(if (x.w32) cond32(x.cond, toI(regs[x.a]), toI(regs[x.b])) else cond(x.cond, toI(regs[x.a]), toI(regs[x.b]))),
+                .sel => |x| regs[x.dst] = if (toI(regs[x.c]) != 0) regs[x.a] else regs[x.b],
+                .loadx => |x| {
+                    const p: [*]const u8 = @ptrFromInt(@as(usize, @truncate(@as(u64, @bitCast(toI(regs[x.base]) +% toI(regs[x.index]) +% x.disp)))));
+                    var v: Val = 0;
+                    const sz = if (x.width == .w64) x.ty.size() else x.width.bytes();
+                    @memcpy(std.mem.asBytes(&v)[0..sz], p[0..sz]);
+                    regs[x.dst] = if (x.width == .w64) v else fromI(extend(x.width, x.signed, @truncate(v)));
+                },
+                .storex => |x| {
+                    const p: [*]u8 = @ptrFromInt(@as(usize, @truncate(@as(u64, @bitCast(toI(regs[x.base]) +% toI(regs[x.index]) +% x.disp)))));
+                    const sz = if (x.width == .w64) x.ty.size() else x.width.bytes();
+                    @memcpy(p[0..sz], std.mem.asBytes(&regs[x.src])[0..sz]);
+                },
                 .slot => |x| regs[x.dst] = @intFromPtr(frame.ptr + offs[x.index]),
                 // Symbols are resolved by a linker, pads entered by an unwinder: object code only.
                 .addr, .landingpad => return error.Unsupported,
@@ -2004,7 +2218,7 @@ pub fn interpretWithAllocator(gpa: std.mem.Allocator, f: *const Func, args: []co
                     break;
                 },
                 .cbr => |x| {
-                    b = if (cond(x.cond, toI(regs[x.a]), toI(regs[x.b]))) x.then else x.@"else";
+                    b = if (if (x.w32) cond32(x.cond, toI(regs[x.a]), toI(regs[x.b])) else cond(x.cond, toI(regs[x.a]), toI(regs[x.b]))) x.then else x.@"else";
                     break;
                 },
                 .bra => |x| {
@@ -2170,6 +2384,80 @@ pub fn arith(op: Arith, a: i64, b: i64) i64 {
         .sdiv => if (b == 0 or (a == std.math.minInt(i64) and b == -1)) 0 else @divTrunc(a, b),
         .srem => if (b == 0 or (a == std.math.minInt(i64) and b == -1)) 0 else @rem(a, b),
     };
+}
+/// `int` on interpreter values. Undefined divisions return 0 here; callers must avoid them.
+pub fn intArith(op: IntOp, a: i64, b: i64) i64 {
+    const ua: u64 = @bitCast(a);
+    const ub: u64 = @bitCast(b);
+    const x: u32 = @truncate(ua);
+    const y: u32 = @truncate(ub);
+    const sx: i32 = @bitCast(x);
+    const sy: i32 = @bitCast(y);
+    const bad = y == 0 or (sx == std.math.minInt(i32) and sy == -1);
+    const r: u32 = switch (op) {
+        .add32 => x +% y,
+        .sub32 => x -% y,
+        .mul32 => x *% y,
+        .shl32 => x << @truncate(y),
+        .shr32 => x >> @truncate(y),
+        .sar32 => @bitCast(sx >> @truncate(y)),
+        .rotl32 => std.math.rotl(u32, x, y % 32),
+        .rotr32 => std.math.rotr(u32, x, y % 32),
+        .sdiv32 => if (bad) 0 else @bitCast(@divTrunc(sx, sy)),
+        .srem32 => if (bad) 0 else @bitCast(@rem(sx, sy)),
+        .udiv32 => if (y == 0) 0 else x / y,
+        .urem32 => if (y == 0) 0 else x % y,
+        .rotl => return @bitCast(std.math.rotl(u64, ua, ub % 64)),
+        .rotr => return @bitCast(std.math.rotr(u64, ua, ub % 64)),
+        .udiv => return if (ub == 0) 0 else @bitCast(ua / ub),
+        .urem => return if (ub == 0) 0 else @bitCast(ua % ub),
+    };
+    return r;
+}
+/// `un` on an interpreter value.
+pub fn unary(op: UnOp, ty: Type, v: Val) Val {
+    const x: u64 = @truncate(v);
+    const w: u32 = @truncate(v);
+    const F = struct {
+        fn run(comptime T: type, o: UnOp, a: T) T {
+            return switch (o) {
+                .sqrt => @sqrt(a),
+                .ceil => @ceil(a),
+                .floor => @floor(a),
+                .trunc => @trunc(a),
+                .nearest => blk: {
+                    // Ties to even; magnitudes from 2^(mantissa bits) on are integral already.
+                    const big: T = if (T == f32) 0x1p23 else 0x1p52;
+                    if (!(@abs(a) < big)) break :blk a;
+                    const lower = @floor(a);
+                    const d = a - lower;
+                    const up = d > 0.5 or (d == 0.5 and @mod(lower, 2) != 0);
+                    break :blk std.math.copysign(if (up) lower + 1 else lower, a);
+                },
+                else => unreachable,
+            };
+        }
+    };
+    return switch (op) {
+        .zext32 => w,
+        .sext8 => fromI(extend(.w8, true, x)),
+        .sext16 => fromI(extend(.w16, true, x)),
+        .sext32 => fromI(extend(.w32, true, x)),
+        .clz32 => @clz(w),
+        .ctz32 => @ctz(w),
+        .popcnt32 => @popCount(w),
+        .clz => @clz(x),
+        .ctz => @ctz(x),
+        .popcnt => @popCount(x),
+        .bits, .frombits => if (ty == .f32) w else x,
+        .abs => if (ty == .f32) w & 0x7fff_ffff else x & std.math.maxInt(i64),
+        .neg => if (ty == .f32) w ^ 0x8000_0000 else x ^ (1 << 63),
+        else => if (ty == .f32) fromF32(F.run(f32, op, getF32(v))) else fromF64(F.run(f64, op, getF64(v))),
+    };
+}
+/// `cond` on the low 32 bits.
+pub fn cond32(c: CondCode, a: i64, b: i64) bool {
+    return cond(c, extend(.w32, true, @bitCast(a)), extend(.w32, true, @bitCast(b)));
 }
 pub fn cond(c: CondCode, a: i64, b: i64) bool {
     const ua: u64 = @bitCast(a);
@@ -2467,6 +2755,12 @@ test "ir: op shapes match the ops, table-driven verify equals the op walk" {
         .{ .slot = .{ .dst = 1, .index = 0 } },
         .{ .addr = .{ .dst = 1, .sym = 0, .addend = 4 } },
         .{ .landingpad = .{ .dst = 1, .catch_all = true } },
+        .{ .int = .{ .op = .udiv, .dst = 1, .a = 2, .b = 3 } },
+        .{ .un = .{ .op = .sqrt, .ty = .f64, .dst = 1, .src = 2 } },
+        .{ .cmp = .{ .cond = .ult, .dst = 1, .a = 2, .b = 3 } },
+        .{ .sel = .{ .dst = 1, .c = 2, .a = 3, .b = 4 } },
+        .{ .loadx = .{ .dst = 1, .base = 2, .index = 3, .disp = 4 } },
+        .{ .storex = .{ .base = 1, .index = 2, .disp = 4, .src = 3 } },
         .{ .br = 0 },
         .{ .cbr = .{ .cond = .eq, .a = 1, .b = 2, .then = 0, .@"else" = 0 } },
         .{ .bra = .{ .target = 0, .args = &args } },
@@ -2479,11 +2773,11 @@ test "ir: op shapes match the ops, table-driven verify equals the op walk" {
         try t.expectEqual(i, @backingInt(std.meta.activeTag(o.*)));
         const sh = Shape.of(o);
         var buf: [2 + 2 * args.len]VReg = undefined;
-        try t.expectEqual(sh.list, o.numUses() > 2 or o.* == .call or o.* == .bra);
+        try t.expectEqual(sh.list, o.numUses() > 3 or o.* == .call or o.* == .bra);
         try t.expectEqual(sh.plain, !sh.list and !o.isTerminator());
         if (sh.plain) {
             // `check` names every vreg of the op, and nothing else.
-            var want: [3]VReg = undefined;
+            var want: [4]VReg = undefined;
             var k: usize = 0;
             for (o.uses(&buf)) |u| {
                 want[k] = u;
@@ -2510,6 +2804,7 @@ test "ir: op shapes match the ops, table-driven verify equals the op walk" {
     const b2 = try f.addBlock("b2");
     f.blocks.items[b2].params = try f.alloc().dupe(VReg, &.{ 8, 9 });
     for (samples[0..12]) |o| try f.emit(b0, o);
+    for (samples[15..21]) |o| try f.emit(b0, o);
     try f.emit(b0, .{ .cbr = .{ .cond = .ne, .a = 1, .b = 2, .then = b1, .@"else" = b1 } });
     try f.emit(b1, .{ .cbra = .{ .cond = .eq, .a = 1, .b = 2, .then = b2, .@"else" = b2, .then_args = &args, .else_args = &args } });
     try f.emit(b2, .{ .ret = 3 });
