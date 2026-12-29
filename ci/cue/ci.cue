@@ -35,7 +35,7 @@ workflows: ci: {
 				with: "persist-credentials": false
 			}, {
 				uses: shared.#Actions.mise.ref
-				with: version: "2026.12.9"
+				with: version: "2026.12.15"
 			}, {
 				run: "zig build fmt-check"
 			}]
@@ -53,7 +53,7 @@ workflows: ci: {
 				uses: shared.#Actions.checkout.ref
 			}, {
 				uses: shared.#Actions.mise.ref
-				with: version: "2026.12.9"
+				with: version: "2026.12.15"
 			}, {
 				run: "zig version"
 			}, {
@@ -95,7 +95,7 @@ workflows: ci: {
 				uses: shared.#Actions.checkout.ref
 			}, {
 				uses: shared.#Actions.mise.ref
-				with: version: "2026.12.9"
+				with: version: "2026.12.15"
 			}, {
 				run: "zig version"
 			}, {
