@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo.svg" alt="zjit logo" width="96" height="96">
+  </picture>
+</p>
+
 <h1><picture><source media="(prefers-color-scheme: dark)" srcset="brand/logo-dark.svg"><img src="brand/logo.svg" width="32" height="32" alt="" align="absmiddle"></picture> zjit</h1>
 
 zjit is a machine code generator for Zig 0.17, in the spirit of AsmJit: assemblers for four architectures, an IR compiler with register allocation, an optimizer with a tiered engine, relocatable object files and a stable C ABI. Stdlib only by default. Licensed under Apache 2.0.
