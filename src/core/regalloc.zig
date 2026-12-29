@@ -257,9 +257,8 @@ const SlotUse = struct { slot: u32, end: u32 };
 /// Live-out sets per block (exposed for tests and the compiler).
 pub fn liveness(gpa: std.mem.Allocator, f: Func) Error![]std.DynamicBitSetUnmanaged {
     const nb = f.blocks.len;
-    const nw = liveWords(f);
-    const out = try liveOut(gpa, f);
-    defer gpa.free(out);
+    var live = try liveSets(gpa, f, false, &.{}, null);
+    defer live.deinit(gpa);
     const live_out = try gpa.alloc(std.DynamicBitSetUnmanaged, nb);
     var made: usize = 0;
     errdefer {
@@ -269,107 +268,215 @@ pub fn liveness(gpa: std.mem.Allocator, f: Func) Error![]std.DynamicBitSetUnmana
     for (live_out, 0..) |*s, bi| {
         s.* = try std.DynamicBitSetUnmanaged.initEmpty(gpa, f.num_vregs);
         made += 1;
-        @memcpy(s.masks[0..nw], out[bi * nw ..][0..nw]);
+        for (live.out(bi), 0..) |w0, wi| {
+            var w = w0;
+            while (w != 0) : (w &= w - 1) s.set(live.vreg(wi, @ctz(w)));
+        }
     }
     return live_out;
 }
 
 const LiveWord = usize;
-fn liveWords(f: anytype) usize {
-    return (@as(usize, f.num_vregs) + @bitSizeOf(LiveWord) - 1) / @bitSizeOf(LiveWord);
-}
+const live_bits = @bitSizeOf(LiveWord);
 
-/// Live-out sets as one flat word array: block `bi` is `out[bi * liveWords(f) ..][0..liveWords(f)]`,
-/// followed by the entry block's live-in set (`liveWords(f)` more words).
-fn liveOut(gpa: std.mem.Allocator, f: anytype) Error![]LiveWord {
-    return liveOutIntervals(gpa, f, false, &.{}, null);
-}
+/// Liveness as one bit set per block. Small functions have one bit per vreg. Otherwise only
+/// the vregs read in a block before any definition there have one, listed in `names`: no
+/// other vreg can be live across a block boundary, and blocks x vregs bits would grow with
+/// the square of the size of a function made of block-local temporaries.
+const LiveSets = struct {
+    /// Vreg of each bit, ascending. Null: bit `v` is vreg `v`.
+    names: ?[]VReg,
+    nw: usize,
+    nb: usize,
+    /// Per block `nw` words each: out, then the entry block's live-in set, then kill.
+    words: []LiveWord,
 
-// Build local interval endpoints while collecting gen/kill: both need the same
-// forward uses/defs walk. `liveness` callers can omit intervals. With `calls`, the walk
-// also records the call positions (ascending).
-fn liveOutIntervals(gpa: std.mem.Allocator, f: anytype, comptime with_intervals: bool, iv: []Interval, calls: ?*std.ArrayList(u32)) Error![]LiveWord {
-    const nb = f.blocks.len;
-    for (f.blocks) |b| for (b.succs) |succ| if (succ >= nb) return error.InvalidFunc;
-    // Per block: gen (upward-exposed uses), kill (defs) and live-in, as flat word arrays, so
-    // the fixpoint iterates over words only: in = gen ∪ (out − kill).
-    const W = LiveWord;
-    const bits = @bitSizeOf(W);
-    const nw = liveWords(f);
-    // gen | kill | in, then `out` (returned) in its own allocation.
-    // The words after those are the fixpoint's visit stamps (two u32 per block).
-    const stamp_words = std.math.divCeil(usize, 2 * nb * @sizeOf(u32), @sizeOf(W)) catch unreachable;
-    const flat = try gpa.alloc(W, 3 * nb * nw + stamp_words);
-    defer gpa.free(flat);
-    @memset(flat, 0);
-    const gen = flat[0 .. nb * nw];
-    const kill = flat[nb * nw .. 2 * nb * nw];
-    const in_ = flat[2 * nb * nw .. 3 * nb * nw];
-    // With intervals, the kill sets follow (`buildIntervalsUndef` needs them).
-    const out = try gpa.alloc(W, (nb + 1 + if (with_intervals) nb else 0) * nw);
-    errdefer gpa.free(out);
-    @memset(out, 0);
-    const Collector = struct {
-        g: []W,
-        k: []W,
-        iv: []Interval,
-        n: u32,
-        first: u32,
-        pos: u32,
+    fn deinit(l: *LiveSets, gpa: std.mem.Allocator) void {
+        gpa.free(l.words);
+        if (l.names) |names| gpa.free(names);
+    }
+    inline fn out(l: LiveSets, bi: usize) []const LiveWord {
+        return l.words[bi * l.nw ..][0..l.nw];
+    }
+    inline fn entryIn(l: LiveSets) []const LiveWord {
+        return l.words[l.nb * l.nw ..][0..l.nw];
+    }
+    inline fn kill(l: LiveSets, bi: usize) []const LiveWord {
+        return l.words[(l.nb + 1 + bi) * l.nw ..][0..l.nw];
+    }
+    /// One bit per vreg stays linear in the function's size while either side is bounded.
+    fn dense(num_blocks: usize, num_vregs: usize) bool {
+        return num_vregs <= 512 or num_blocks <= 32;
+    }
+    inline fn vreg(l: LiveSets, word: usize, bit: usize) VReg {
+        const i = word * live_bits + bit;
+        return if (l.names) |names| names[i] else @intCast(i);
+    }
+};
+
+/// Forward walk over the uses and defs of each block that finds the vregs read before a
+/// definition there (gen) and the defined ones (kill), and builds the block-local interval
+/// endpoints, which need the same walk. `dense`: into bit sets; otherwise into lists.
+fn LiveWalk(comptime dense: bool, comptime with_intervals: bool) type {
+    return struct {
+        const Walk = @This();
+        const Ref = struct { block: u32, vreg: VReg };
+        /// Per vreg, the last block (index + 1) that defined it and that read it exposed.
+        const Mark = struct { def: u32 = 0, exposed: u32 = 0 };
+
         gpa: std.mem.Allocator,
+        num_vregs: u32,
+        iv: []Interval,
         calls: ?*std.ArrayList(u32),
+        /// Dense: the current block's sets.
+        gen: []LiveWord = &.{},
+        kill: []LiveWord = &.{},
+        /// Otherwise: each member of the sets of all blocks.
+        marks: []Mark = &.{},
+        gens: std.ArrayList(Ref) = .empty,
+        kills: std.ArrayList(Ref) = .empty,
+        block: u32 = 0,
+        first: u32 = 0,
+        pos: u32 = 0,
+
+        fn deinit(c: *Walk) void {
+            c.gpa.free(c.marks);
+            c.gens.deinit(c.gpa);
+            c.kills.deinit(c.gpa);
+        }
+        /// Walks every block. `sets` (dense only): gen and kill of all blocks.
+        fn run(c: *Walk, f: anytype, sets: [2][]LiveWord, nw: usize) Error!void {
+            for (f.blocks, 0..) |b, bi| {
+                c.block = @intCast(bi);
+                c.first = c.pos;
+                if (dense) {
+                    c.gen = sets[0][bi * nw ..][0..nw];
+                    c.kill = sets[1][bi * nw ..][0..nw];
+                }
+                if (@hasDecl(@TypeOf(f), "collectBlock")) {
+                    try f.collectBlock(b, c);
+                } else {
+                    for (b.insts) |in| {
+                        for (uses(f, in)) |u| try c.use(u);
+                        for (defs(f, in)) |d| try c.def(d);
+                        c.next();
+                    }
+                }
+            }
+        }
         /// The current instruction is a call (sources with `reports_calls`).
-        pub inline fn call(c: *@This()) Error!void {
+        pub inline fn call(c: *Walk) Error!void {
             if (c.calls) |l| try l.append(c.gpa, c.pos);
         }
-        pub inline fn use(c: *@This(), u: VReg) Error!void {
-            if (u >= c.n) return error.InvalidFunc;
-            const bit = @as(W, 1) << @intCast(u % bits);
-            const exposed = c.k[u / bits] & bit == 0;
-            c.g[u / bits] |= bit & ~c.k[u / bits];
+        pub inline fn use(c: *Walk, u: VReg) Error!void {
+            if (u >= c.num_vregs) return error.InvalidFunc;
+            const exposed = if (dense) blk: {
+                const bit = @as(LiveWord, 1) << @intCast(u % live_bits);
+                const e = c.kill[u / live_bits] & bit == 0;
+                c.gen[u / live_bits] |= bit & ~c.kill[u / live_bits];
+                break :blk e;
+            } else blk: {
+                const m = &c.marks[u];
+                const e = m.def != c.block + 1;
+                if (e and m.exposed != c.block + 1) {
+                    m.exposed = c.block + 1;
+                    try c.gens.append(c.gpa, .{ .block = c.block, .vreg = u });
+                }
+                break :blk e;
+            };
             if (with_intervals) {
                 c.iv[u].start = @min(c.iv[u].start, 2 * (if (exposed) c.first else c.pos));
                 c.iv[u].end = 2 * c.pos;
                 c.iv[u].refs += 1;
             }
         }
-        pub inline fn def(c: *@This(), d: VReg) Error!void {
-            if (d >= c.n) return error.InvalidFunc;
-            c.k[d / bits] |= @as(W, 1) << @intCast(d % bits);
+        pub inline fn def(c: *Walk, d: VReg) Error!void {
+            if (d >= c.num_vregs) return error.InvalidFunc;
+            if (dense) {
+                c.kill[d / live_bits] |= @as(LiveWord, 1) << @intCast(d % live_bits);
+            } else if (c.marks[d].def != c.block + 1) {
+                c.marks[d].def = c.block + 1;
+                try c.kills.append(c.gpa, .{ .block = c.block, .vreg = d });
+            }
             if (with_intervals) {
                 c.iv[d].start = @min(c.iv[d].start, 2 * c.pos + 1);
                 c.iv[d].end = 2 * c.pos + 1;
                 c.iv[d].refs += 1;
             }
         }
-        pub inline fn next(c: *@This()) void {
+        pub inline fn next(c: *Walk) void {
             c.pos += 1;
         }
     };
+}
+
+/// With `with_intervals`, also builds the block-local endpoints of `iv`; with `calls`, records
+/// the call positions (ascending).
+fn liveSets(gpa: std.mem.Allocator, f: anytype, comptime with_intervals: bool, iv: []Interval, calls: ?*std.ArrayList(u32)) Error!LiveSets {
+    if (LiveSets.dense(f.blocks.len, f.num_vregs)) return liveSetsAs(true, gpa, f, with_intervals, iv, calls);
+    return liveSetsAs(false, gpa, f, with_intervals, iv, calls);
+}
+
+fn liveSetsAs(comptime dense: bool, gpa: std.mem.Allocator, f: anytype, comptime with_intervals: bool, iv: []Interval, calls: ?*std.ArrayList(u32)) Error!LiveSets {
+    const nb = f.blocks.len;
+    for (f.blocks) |b| for (b.succs) |succ| if (succ >= nb) return error.InvalidFunc;
+    const W = LiveWord;
     const walk_calls = comptime @hasDecl(@TypeOf(f), "collectBlock") and @hasDecl(@TypeOf(f), "reports_calls") and @TypeOf(f).reports_calls;
-    var pos: u32 = 0;
-    for (f.blocks, 0..) |b, bi| {
-        var c: Collector = .{ .g = gen[bi * nw ..][0..nw], .k = kill[bi * nw ..][0..nw], .iv = iv, .n = f.num_vregs, .first = pos, .pos = pos, .gpa = gpa, .calls = if (walk_calls) calls else null };
-        if (@hasDecl(@TypeOf(f), "collectBlock")) {
-            try f.collectBlock(b, &c);
-        } else {
-            for (b.insts) |in| {
-                for (uses(f, in)) |u| try c.use(u);
-                for (defs(f, in)) |d| try c.def(d);
-                c.next();
-            }
-        }
-        pos = c.pos;
+    var walk: LiveWalk(dense, with_intervals) = .{ .gpa = gpa, .num_vregs = f.num_vregs, .iv = iv, .calls = if (walk_calls) calls else null };
+    defer walk.deinit();
+    var names: ?[]VReg = null;
+    errdefer if (names) |l| gpa.free(l);
+    var bits: usize = f.num_vregs;
+    if (!dense) {
+        walk.marks = try gpa.alloc(@TypeOf(walk).Mark, f.num_vregs);
+        @memset(walk.marks, .{});
+        try walk.run(f, undefined, 0);
+        // Number the exposed vregs in ascending order. `Mark.exposed` becomes the bit + 1.
+        bits = 0;
+        for (walk.marks) |*m| if (m.exposed != 0) {
+            bits += 1;
+            m.exposed = @intCast(bits);
+        };
+        names = try gpa.alloc(VReg, bits);
+        for (walk.marks, 0..) |m, v| if (m.exposed != 0) {
+            names.?[m.exposed - 1] = @intCast(v);
+        };
+    }
+    const nw = std.math.divCeil(usize, bits, live_bits) catch unreachable;
+
+    // Per block: gen (upward-exposed uses) and live-in as flat word arrays, so the fixpoint
+    // iterates over words only: in = gen ∪ (out − kill). The words after those are the
+    // fixpoint's visit stamps (two u32 per block).
+    const stamp_words = std.math.divCeil(usize, 2 * nb * @sizeOf(u32), @sizeOf(W)) catch unreachable;
+    const flat = try gpa.alloc(W, 2 * nb * nw + stamp_words);
+    defer gpa.free(flat);
+    @memset(flat, 0);
+    const gen = flat[0 .. nb * nw];
+    const in_ = flat[nb * nw .. 2 * nb * nw];
+    const words = try gpa.alloc(W, (2 * nb + 1) * nw);
+    errdefer gpa.free(words);
+    @memset(words, 0);
+    const out = words[0 .. nb * nw];
+    const kill = words[(nb + 1) * nw ..];
+    if (dense) {
+        try walk.run(f, .{ gen, kill }, nw);
+    } else {
+        for ([_][]W{ gen, kill }, [_]*const @TypeOf(walk.gens){ &walk.gens, &walk.kills }) |set, refs| for (refs.items) |r| {
+            const i = walk.marks[r.vreg].exposed;
+            if (i == 0) continue;
+            set[r.block * nw + (i - 1) / live_bits] |= @as(W, 1) << @intCast((i - 1) % live_bits);
+        };
     }
     if (!walk_calls) if (calls) |l| try callPositionsInto(gpa, f, l);
+
     // Fixpoint in reverse block order. A block is recomputed only when the live-in set of a
     // successor changed after its last visit (`stamps`: last visit, then last change, per
     // block, as visit counts): the sets only grow, so the result is the same least fixpoint.
-    const stamps: []u32 = @ptrCast(flat[3 * nb * nw ..]);
+    const stamps: []u32 = @ptrCast(flat[2 * nb * nw ..]);
     const visited = stamps[0..nb];
     const changed_at = stamps[nb..][0..nb];
     var tick: u32 = 0;
-    var changed = true;
+    var changed = nw != 0;
     while (changed) {
         changed = false;
         var bi = nb;
@@ -402,9 +509,8 @@ fn liveOutIntervals(gpa: std.mem.Allocator, f: anytype, comptime with_intervals:
             }
         }
     }
-    if (nb != 0) @memcpy(out[nb * nw ..][0..nw], in_[0..nw]);
-    if (with_intervals) @memcpy(out[(nb + 1) * nw ..], kill);
-    return out;
+    if (nb != 0) @memcpy(words[nb * nw ..][0..nw], in_[0..nw]);
+    return .{ .names = names, .nw = nw, .nb = nb, .words = words };
 }
 
 pub fn buildIntervals(gpa: std.mem.Allocator, f: Func) Error![]Interval {
@@ -417,9 +523,8 @@ fn buildIntervalsUndef(gpa: std.mem.Allocator, f: anytype, undef: ?*[]VReg, call
     const iv = try gpa.alloc(Interval, f.num_vregs);
     errdefer gpa.free(iv);
     for (iv, 0..) |*x, v| x.* = .{ .vreg = @intCast(v), .start = none, .end = none };
-    const live_out = try liveOutIntervals(gpa, f, true, iv, calls);
-    defer gpa.free(live_out);
-    const nw = liveWords(f);
+    var live = try liveSets(gpa, f, true, iv, calls);
+    defer live.deinit(gpa);
     var pos: u32 = 0;
     for (f.blocks, 0..) |b, bi| {
         const first = pos;
@@ -429,16 +534,15 @@ fn buildIntervalsUndef(gpa: std.mem.Allocator, f: anytype, undef: ?*[]VReg, call
         // define it (live through; with one interval per vreg and no holes that covers loops).
         // A value the block defines starts at that definition, or at an earlier read the walk
         // already found exposed. Both in one pass.
-        const kill = live_out[(f.blocks.len + 1 + bi) * nw ..][0..nw];
-        for (live_out[bi * nw ..][0..nw], kill, 0..) |w0, k, wi| {
+        for (live.out(bi), live.kill(bi), 0..) |w0, k, wi| {
             // Interior blocks of a consecutive live-out run cannot change either
             // endpoint. Visit only its first/last block, preserving lifetime holes.
-            const prev = if (bi == 0) 0 else live_out[(bi - 1) * nw + wi];
-            const next = if (bi + 1 == f.blocks.len) 0 else live_out[(bi + 1) * nw + wi];
+            const prev = if (bi == 0) 0 else live.out(bi - 1)[wi];
+            const next = if (bi + 1 == f.blocks.len) 0 else live.out(bi + 1)[wi];
             var w = w0 & ~(prev & next);
             while (w != 0) : (w &= w - 1) {
                 const bit = @ctz(w);
-                const x = &iv[wi * @bitSizeOf(LiveWord) + bit];
+                const x = &iv[live.vreg(wi, bit)];
                 const through = k & (@as(LiveWord, 1) << @intCast(bit)) == 0;
                 if (through and (x.start == none or 2 * first < x.start)) x.start = 2 * first;
                 if (x.end == none or last_pos > x.end) x.end = last_pos;
@@ -446,7 +550,7 @@ fn buildIntervalsUndef(gpa: std.mem.Allocator, f: anytype, undef: ?*[]VReg, call
         }
     }
     if (undef) |u| {
-        const entry_in = live_out[f.blocks.len * nw ..][0..nw];
+        const entry_in = live.entryIn();
         var cnt: usize = 0;
         for (entry_in) |w| cnt += @popCount(w);
         u.* = &.{};
@@ -456,7 +560,7 @@ fn buildIntervalsUndef(gpa: std.mem.Allocator, f: anytype, undef: ?*[]VReg, call
             for (entry_in, 0..) |w0, wi| {
                 var w = w0;
                 while (w != 0) : (w &= w - 1) {
-                    list[k] = @intCast(wi * @bitSizeOf(LiveWord) + @ctz(w));
+                    list[k] = live.vreg(wi, @ctz(w));
                     k += 1;
                 }
             }
@@ -1413,33 +1517,106 @@ test "regalloc: fixed registers are respected and avoided by others" {
     try t.expectError(error.FixedConflict, allocate(t.allocator, .{ .blocks = &blocks, .num_vregs = 3, .fixed = &bad }, cfg));
 }
 
+fn randomFunc(A: std.mem.Allocator, rnd: std.Random) !Func {
+    const nv: u32 = 1 + rnd.uintLessThan(u32, 40);
+    const nb: usize = 1 + rnd.uintLessThan(usize, 6);
+    const blocks = try A.alloc(Block, nb);
+    for (blocks) |*b| {
+        const ni = 1 + rnd.uintLessThan(usize, 12);
+        const insts = try A.alloc(Inst, ni);
+        for (insts) |*in| {
+            const u = try A.alloc(VReg, rnd.uintLessThan(usize, 3));
+            for (u) |*x| x.* = rnd.uintLessThan(u32, nv);
+            const d = try A.alloc(VReg, rnd.uintLessThan(usize, 2));
+            for (d) |*x| x.* = rnd.uintLessThan(u32, nv);
+            in.* = .{ .uses = u, .defs = d, .is_call = rnd.uintLessThan(u8, 8) == 0 };
+        }
+        const ns = rnd.uintLessThan(usize, 3);
+        const s = try A.alloc(u32, ns);
+        for (s) |*x| x.* = rnd.uintLessThan(u32, @intCast(nb));
+        b.* = .{ .insts = insts, .succs = s };
+    }
+    return .{ .blocks = blocks, .num_vregs = nv };
+}
+
+test "regalloc: liveness matches a path search per vreg, in both set forms" {
+    var prng = std.Random.DefaultPrng.init(7);
+    const rnd = prng.random();
+    const Search = struct {
+        /// `v` is read on some path from the start of `bi` before it is defined.
+        fn exposed(f: Func, v: VReg, bi: u32, seen: []bool) bool {
+            if (seen[bi]) return false;
+            seen[bi] = true;
+            for (f.blocks[bi].insts) |in| {
+                if (std.mem.indexOfScalar(VReg, in.uses, v) != null) return true;
+                if (std.mem.indexOfScalar(VReg, in.defs, v) != null) return false;
+            }
+            for (f.blocks[bi].succs) |s| if (exposed(f, v, s, seen)) return true;
+            return false;
+        }
+    };
+    for (0..300) |_| {
+        var arena = std.heap.ArenaAllocator.init(t.allocator);
+        defer arena.deinit();
+        const f = try randomFunc(arena.allocator(), rnd);
+        const seen = try arena.allocator().alloc(bool, f.blocks.len);
+        const want = try arena.allocator().alloc(bool, f.blocks.len * f.num_vregs);
+        for (f.blocks, 0..) |b, bi| for (0..f.num_vregs) |v| {
+            want[bi * f.num_vregs + v] = for (b.succs) |s| {
+                @memset(seen, false);
+                if (Search.exposed(f, @intCast(v), s, seen)) break true;
+            } else false;
+        };
+        inline for (.{ true, false }) |dense| {
+            const live = try liveSetsAs(dense, arena.allocator(), f, false, &.{}, null);
+            const got = try arena.allocator().alloc(bool, want.len);
+            @memset(got, false);
+            for (0..f.blocks.len) |bi| for (live.out(bi), 0..) |w0, wi| {
+                var w = w0;
+                while (w != 0) : (w &= w - 1) got[bi * f.num_vregs + live.vreg(wi, @ctz(w))] = true;
+            };
+            try t.expectEqualSlices(bool, want, got);
+        }
+    }
+}
+
+test "regalloc: memory grows with the function, not with blocks times vregs" {
+    // A chain of blocks, each with its own temporaries, and one value live through all of them.
+    var bytes: [2]usize = undefined;
+    for (&bytes, [_]u32{ 1000, 8000 }) |*total, nb| {
+        var arena = std.heap.ArenaAllocator.init(t.allocator);
+        defer arena.deinit();
+        const A = arena.allocator();
+        const temps = 4;
+        const blocks = try A.alloc(Block, nb);
+        for (blocks, 0..) |*b, i| {
+            const insts = try A.alloc(Inst, temps + 1);
+            for (insts[0..temps], 0..) |*in, k| {
+                const v: VReg = @intCast(1 + i * temps + k);
+                in.* = .{ .defs = try A.dupe(VReg, &.{v}), .uses = try A.dupe(VReg, &.{if (k == 0) 0 else v - 1}) };
+            }
+            insts[temps] = .{ .uses = try A.dupe(VReg, &.{@intCast((i + 1) * temps)}) };
+            b.* = .{ .insts = insts, .succs = if (i + 1 == nb) &.{} else try A.dupe(u32, &.{@intCast(i + 1)}) };
+        }
+        const f: Func = .{ .blocks = blocks, .num_vregs = nb * temps + 1 };
+        const cfg: Config = .{ .allocatable = 0b111 };
+        var counting = std.testing.FailingAllocator.init(t.allocator, .{});
+        var r = try allocate(counting.allocator(), f, cfg);
+        defer r.deinit(counting.allocator());
+        try t.expect(verify(f, cfg, r));
+        total.* = counting.allocated_bytes;
+    }
+    // Eight times the code. The sets of a dense table would take 64 times the memory.
+    try t.expect(bytes[1] < 12 * bytes[0]);
+}
+
 test "regalloc: random programs always verify" {
     var prng = std.Random.DefaultPrng.init(42);
     const rnd = prng.random();
     for (0..300) |_| {
         var arena = std.heap.ArenaAllocator.init(t.allocator);
         defer arena.deinit();
-        const A = arena.allocator();
-        const nv: u32 = 1 + rnd.uintLessThan(u32, 40);
-        const nb: usize = 1 + rnd.uintLessThan(usize, 6);
-        const blocks = try A.alloc(Block, nb);
-        for (blocks, 0..) |*b, bi| {
-            const ni = 1 + rnd.uintLessThan(usize, 12);
-            const insts = try A.alloc(Inst, ni);
-            for (insts) |*in| {
-                const u = try A.alloc(VReg, rnd.uintLessThan(usize, 3));
-                for (u) |*x| x.* = rnd.uintLessThan(u32, nv);
-                const d = try A.alloc(VReg, rnd.uintLessThan(usize, 2));
-                for (d) |*x| x.* = rnd.uintLessThan(u32, nv);
-                in.* = .{ .uses = u, .defs = d, .is_call = rnd.uintLessThan(u8, 8) == 0 };
-            }
-            const ns = rnd.uintLessThan(usize, 3);
-            const s = try A.alloc(u32, ns);
-            for (s) |*x| x.* = rnd.uintLessThan(u32, @intCast(nb));
-            b.* = .{ .insts = insts, .succs = s };
-            _ = bi;
-        }
-        const f: Func = .{ .blocks = blocks, .num_vregs = nv };
+        const f = try randomFunc(arena.allocator(), rnd);
         const cfg: Config = .{ .allocatable = 0b11111, .callee_saved = 0b11000 };
         var r = try allocate(t.allocator, f, cfg);
         defer r.deinit(t.allocator);
