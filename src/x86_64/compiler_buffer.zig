@@ -121,6 +121,7 @@ pub const Buffer = struct {
         switch (in) {
             .ret => try b.emit(.ret, {}),
             .cqo => try b.emit(.cqo, {}),
+            .cdq => try b.emit(.cdq, {}),
             else => unreachable,
         }
     }

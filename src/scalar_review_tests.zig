@@ -76,7 +76,7 @@ pub fn interpretChecked(gpa: std.mem.Allocator, f: *const ir.Func, args: []const
             steps += 1;
             if (steps > max_steps) return error.StepLimit;
             switch (o) {
-                .slot, .addr, .landingpad => unreachable, // test programs use neither
+                .slot, .addr, .landingpad, .int, .un, .cmp, .sel, .loadx, .storex => unreachable, // test programs use none of them
                 .@"const" => |x| regs[x.dst] = ir.fromI(x.imm),
                 .copy => |x| regs[x.dst] = regs[x.src],
                 .arith => |x| {

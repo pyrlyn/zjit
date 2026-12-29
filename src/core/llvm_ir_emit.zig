@@ -31,7 +31,8 @@ pub fn supports(f: *const ir.Func) bool {
 
 fn supportsOp(o: ir.Op) bool {
     return switch (o) {
-        .@"const", .copy, .arith, .slot, .br, .cbr, .bra, .cbra, .ret => true,
+        .@"const", .copy, .arith, .slot, .br, .bra, .cbra, .ret => true,
+        .cbr => |x| !x.w32,
         .load => |x| x.ty == .i64,
         .store => |x| x.ty == .i64,
         // Indirect calls are emitted below but not accepted yet: no LLVM-path test covers them.

@@ -64,12 +64,14 @@ pub const SseOp = enum {
     punpckldq,
     punpcklqdq,
     unpcklpd,
+    sqrtss,
+    sqrtsd,
 
     /// Memory operand size of `op xmm, m` (packed forms need a 16-byte aligned m128).
     pub fn memSize(op: SseOp) u16 {
         return switch (op) {
-            .addss, .subss, .mulss, .divss, .minss, .maxss, .ucomiss, .cvtss2sd => 4,
-            .addsd, .subsd, .mulsd, .divsd, .minsd, .maxsd, .ucomisd, .cvtsd2ss => 8,
+            .addss, .subss, .mulss, .divss, .minss, .maxss, .ucomiss, .cvtss2sd, .sqrtss => 4,
+            .addsd, .subsd, .mulsd, .divsd, .minsd, .maxsd, .ucomisd, .cvtsd2ss, .sqrtsd => 8,
             else => 16,
         };
     }
@@ -111,6 +113,26 @@ pub const Error = x.Error || generic.Error;
 
 /// Shift kind for `shiftRCl` (count in cl, masked to 6 bits by the CPU).
 pub const Shift = enum { shl, shr, sar };
+/// Shift and rotate kinds of `shiftI` / `shiftCl` (either operand size).
+pub const ShiftRot = enum { shl, shr, sar, rol, ror };
+/// Unsigned and signed division of rdx:rax (edx:eax).
+pub const Div = enum { div, idiv };
+/// `op r, r` bit counts. `lzcnt`, `tzcnt` and `popcnt` only for callers that checked the CPU; a build gated
+/// without the feature (`-Dx86-features`) rejects them with `error.InvalidOperand`.
+pub const BitCount = enum { bsf, bsr, lzcnt, tzcnt, popcnt };
+/// `roundss/roundsd` (SSE4.1), under the same rule.
+pub const Round = enum { roundss, roundsd };
+
+/// Whether this build may emit `op`.
+pub fn gated(op: BitCount) bool {
+    const g = x.build_gate orelse return true;
+    return switch (op) {
+        .bsf, .bsr => true,
+        .lzcnt => g.contains(.LZCNT),
+        .tzcnt => g.contains(.BMI),
+        .popcnt => g.contains(.POPCNT),
+    };
+}
 
 fn mapGp(e: anyerror) Error {
     return switch (e) {
@@ -219,9 +241,35 @@ pub const Instr = union(enum) {
     loadN: struct { LoadN, Gp, Mem } align(1),
     /// `mov m8/m16/m32, r8/r16/r32`.
     storeN: struct { StoreN, Mem, Gp } align(1),
+    /// 32-bit forms (the result is zero-extended into the 64-bit register).
+    alu32RR: struct { Alu, Gp, Gp } align(1),
+    alu32RM: struct { Alu, Gp, Mem } align(1),
+    alu32RI: struct { Alu, Gp, i32 } align(1),
+    test32RR: struct { Gp, Gp } align(1),
+    imul32RR: struct { Gp, Gp } align(1),
+    imul32RM: struct { Gp, Mem } align(1),
+    imul32RRI: struct { Gp, Gp, i32 } align(1),
+    lea32: struct { Gp, Mem } align(1),
+    /// `mov r32, imm32`.
+    mov32RI: struct { Gp, u32 } align(1),
+    /// `op r32/r64, imm8` and `op r32/r64, cl` (the flag: 64-bit).
+    shiftI: struct { ShiftRot, bool, Gp, u8 } align(1),
+    shiftCl: struct { ShiftRot, bool, Gp } align(1),
+    /// `div/idiv r32/r64` (the flag: 64-bit).
+    divR: struct { Div, bool, Gp } align(1),
+    /// `cdq` (sign-extend eax into edx:eax).
+    cdq,
+    /// Register extension: `loadN` with a register source.
+    ext: struct { LoadN, Gp, Gp } align(1),
+    /// `cmovcc r64, r64`.
+    cmov: struct { Cond, Gp, Gp } align(1),
+    /// The flag: 64-bit.
+    bitCount: struct { BitCount, bool, Gp, Gp } align(1),
+    /// `roundss/roundsd xmm, xmm, imm8`.
+    round: struct { Round, Xmm, Xmm, u8 } align(1),
 
     pub const comment_prefix: []const u8 = ";";
-    pub const special: []const []const u8 = &.{ "aluRR", "aluRM", "aluMR", "aluRI", "shiftRCl", "idivR", "cqo", "jcc", "jmp8", "jmp32", "jcc8", "jcc32", "sseRR", "sseRM", "sseMR", "movqXR", "movqRX", "cvtFromInt", "cvtToInt", "setcc", "movzxB", "sseRMop", "sseRRI", "sseRMI", "movdXR", "movdRX", "movsxd", "shiftRI", "neg", "zero32", "pmulld", "callSym", "tlvSym", "tlsGd", "movGot", "leaSym", "loadN", "storeN" };
+    pub const special: []const []const u8 = &.{ "aluRR", "aluRM", "aluMR", "aluRI", "shiftRCl", "idivR", "cqo", "jcc", "jmp8", "jmp32", "jcc8", "jcc32", "sseRR", "sseRM", "sseMR", "movqXR", "movqRX", "cvtFromInt", "cvtToInt", "setcc", "movzxB", "sseRMop", "sseRRI", "sseRMI", "movdXR", "movdRX", "movsxd", "shiftRI", "neg", "zero32", "pmulld", "callSym", "tlvSym", "tlsGd", "movGot", "leaSym", "loadN", "storeN", "alu32RR", "alu32RM", "alu32RI", "test32RR", "imul32RR", "imul32RM", "imul32RRI", "lea32", "mov32RI", "shiftI", "shiftCl", "divR", "cdq", "ext", "cmov", "bitCount", "round" };
     pub fn emitSpecial(a: anytype, i: Instr, labels: []const core.Label) !void {
         switch (i) {
             inline else => |o, tag| try emitSpecialTyped(a, tag, o, labels),
@@ -328,6 +376,60 @@ pub const Instr = union(enum) {
                 .b16 => a.inst(.mov, .{ gp.word(o[1]), gp.r16(o[2]) }),
                 .b32 => a.inst(.mov, .{ gp.dword(o[1]), gp.r32(o[2]) }),
             }) catch |e| return mapGp(e),
+            .alu32RR => switch (o[0]) {
+                inline else => |op| a.inst(@field(gp.Mnemonic, @tagName(op)), .{ gp.r32(o[1]), gp.r32(o[2]) }) catch |e| return mapGp(e),
+            },
+            .alu32RM => switch (o[0]) {
+                inline else => |op| a.inst(@field(gp.Mnemonic, @tagName(op)), .{ gp.r32(o[1]), gp.dword(o[2]) }) catch |e| return mapGp(e),
+            },
+            .alu32RI => switch (o[0]) {
+                inline else => |op| a.inst(@field(gp.Mnemonic, @tagName(op)), .{ gp.r32(o[1]), o[2] }) catch |e| return mapGp(e),
+            },
+            .test32RR => a.inst(.@"test", .{ gp.r32(o[0]), gp.r32(o[1]) }) catch |e| return mapGp(e),
+            .imul32RR => a.inst(.imul, .{ gp.r32(o[0]), gp.r32(o[1]) }) catch |e| return mapGp(e),
+            .imul32RM => a.inst(.imul, .{ gp.r32(o[0]), gp.dword(o[1]) }) catch |e| return mapGp(e),
+            .imul32RRI => a.inst(.imul, .{ gp.r32(o[0]), gp.r32(o[1]), o[2] }) catch |e| return mapGp(e),
+            .lea32 => a.inst(.lea, .{ gp.r32(o[0]), gp.dword(o[1]) }) catch |e| return mapGp(e),
+            .mov32RI => a.inst(.mov, .{ gp.r32(o[0]), @as(i64, o[1]) }) catch |e| return mapGp(e),
+            .shiftI => switch (o[0]) {
+                inline else => |op| (if (o[1])
+                    a.inst(@field(gp.Mnemonic, @tagName(op)), .{ gp.r64(o[2]), o[3] })
+                else
+                    a.inst(@field(gp.Mnemonic, @tagName(op)), .{ gp.r32(o[2]), o[3] })) catch |e| return mapGp(e),
+            },
+            .shiftCl => switch (o[0]) {
+                inline else => |op| (if (o[1])
+                    a.inst(@field(gp.Mnemonic, @tagName(op)), .{ gp.r64(o[2]), gp.r8(.rcx) })
+                else
+                    a.inst(@field(gp.Mnemonic, @tagName(op)), .{ gp.r32(o[2]), gp.r8(.rcx) })) catch |e| return mapGp(e),
+            },
+            .divR => switch (o[0]) {
+                inline else => |op| (if (o[1])
+                    a.inst(@field(gp.Mnemonic, @tagName(op)), .{gp.r64(o[2])})
+                else
+                    a.inst(@field(gp.Mnemonic, @tagName(op)), .{gp.r32(o[2])})) catch |e| return mapGp(e),
+            },
+            .cdq => a.inst(.cdq, .{}) catch |e| return mapGp(e),
+            .ext => (switch (o[0]) {
+                .zx8 => a.inst(.movzx, .{ gp.r32(o[1]), gp.r8(o[2]) }),
+                .sx8 => a.inst(.movsx, .{ gp.r64(o[1]), gp.r8(o[2]) }),
+                .zx16 => a.inst(.movzx, .{ gp.r32(o[1]), gp.r16(o[2]) }),
+                .sx16 => a.inst(.movsx, .{ gp.r64(o[1]), gp.r16(o[2]) }),
+                .zx32 => a.inst(.mov, .{ gp.r32(o[1]), gp.r32(o[2]) }),
+                .sx32 => a.inst(.movsxd, .{ gp.r64(o[1]), gp.r32(o[2]) }),
+            }) catch |e| return mapGp(e),
+            .cmov => switch (o[0]) {
+                inline else => |c| a.cmovcc(c, o[1], o[2]) catch |e| return mapGp(e),
+            },
+            .bitCount => switch (o[0]) {
+                inline else => |op| if (comptime gated(op)) (if (o[1])
+                    a.inst(@field(gp.Mnemonic, @tagName(op)), .{ gp.r64(o[2]), gp.r64(o[3]) })
+                else
+                    a.inst(@field(gp.Mnemonic, @tagName(op)), .{ gp.r32(o[2]), gp.r32(o[3]) })) catch |e| return mapGp(e) else return error.InvalidOperand,
+            },
+            .round => if (comptime x.build_gate == null or x.build_gate.?.contains(.SSE4_1)) switch (o[0]) {
+                inline else => |op| try a.vinst(@field(vec.Mnemonic, @tagName(op)), .{ vec.xmm(o[1]), vec.xmm(o[2]), o[3] }, .{}),
+            } else return error.InvalidOperand,
             .jmp8 => try rawBranch(a.buf, &.{0xEB}, true, labels[o[0].id]),
             .jmp32 => try rawBranch(a.buf, &.{0xE9}, false, labels[o[0].id]),
             .jcc8 => try rawBranch(a.buf, &.{0x70 + @as(u8, @backingInt(o[0]))}, true, labels[o[1].id]),
@@ -499,6 +601,28 @@ fn formatInstImpl(gpa: std.mem.Allocator, out: *std.ArrayList(u8), i: Instr) !vo
         .neg => |o| try out.print(gpa, "neg {s}", .{@tagName(o[0])}),
         .zero32 => |o| try out.print(gpa, "xor {s}.d, {s}.d", .{ @tagName(o[0]), @tagName(o[0]) }),
         .pmulld => |o| try out.print(gpa, "pmulld xmm{d}, xmm{d}", .{ o[0], o[1] }),
+        .alu32RR => |o| try out.print(gpa, "{s} {s}.d, {s}.d", .{ @tagName(o[0]), @tagName(o[1]), @tagName(o[2]) }),
+        .alu32RM => |o| {
+            try out.print(gpa, "{s} {s}.d, ", .{ @tagName(o[0]), @tagName(o[1]) });
+            try fmtMem(gpa, out, o[2]);
+        },
+        .alu32RI => |o| try out.print(gpa, "{s} {s}.d, {d}", .{ @tagName(o[0]), @tagName(o[1]), o[2] }),
+        .test32RR => |o| try out.print(gpa, "test {s}.d, {s}.d", .{ @tagName(o[0]), @tagName(o[1]) }),
+        .imul32RR => |o| try out.print(gpa, "imul {s}.d, {s}.d", .{ @tagName(o[0]), @tagName(o[1]) }),
+        .imul32RM, .lea32 => |o| {
+            try out.print(gpa, "{s} {s}.d, ", .{ if (i == .lea32) "lea" else "imul", @tagName(o[0]) });
+            try fmtMem(gpa, out, o[1]);
+        },
+        .imul32RRI => |o| try out.print(gpa, "imul {s}.d, {s}.d, {d}", .{ @tagName(o[0]), @tagName(o[1]), o[2] }),
+        .mov32RI => |o| try out.print(gpa, "mov {s}.d, {d}", .{ @tagName(o[0]), o[1] }),
+        .shiftI => |o| try out.print(gpa, "{s} {s}{s}, {d}", .{ @tagName(o[0]), @tagName(o[2]), if (o[1]) "" else ".d", o[3] }),
+        .shiftCl => |o| try out.print(gpa, "{s} {s}{s}, cl", .{ @tagName(o[0]), @tagName(o[2]), if (o[1]) "" else ".d" }),
+        .divR => |o| try out.print(gpa, "{s} {s}{s}", .{ @tagName(o[0]), @tagName(o[2]), if (o[1]) "" else ".d" }),
+        .cdq => try out.appendSlice(gpa, "cdq"),
+        .ext => |o| try out.print(gpa, "{s} {s}, {s}", .{ @tagName(o[0]), @tagName(o[1]), @tagName(o[2]) }),
+        .cmov => |o| try out.print(gpa, "cmov{s} {s}, {s}", .{ @tagName(o[0]), @tagName(o[1]), @tagName(o[2]) }),
+        .bitCount => |o| try out.print(gpa, "{s} {s}, {s}{s}", .{ @tagName(o[0]), @tagName(o[2]), @tagName(o[3]), if (o[1]) "" else " (32)" }),
+        .round => |o| try out.print(gpa, "{s} xmm{d}, xmm{d}, {d}", .{ @tagName(o[0]), o[1], o[2], o[3] }),
     }
 }
 

@@ -281,14 +281,24 @@ const Links = struct {
         var r = o;
         switch (r) {
             .@"const", .fconst, .br, .slot, .addr, .landingpad => {},
-            inline .copy, .cvt, .splat, .extract => |*x| x.src = root[x.src],
+            inline .copy, .cvt, .splat, .extract, .un => |*x| x.src = root[x.src],
+            .sel => |*x| {
+                x.c = root[x.c];
+                x.a = root[x.a];
+                x.b = root[x.b];
+            },
+            inline .loadx, .storex => |*x, tag| {
+                if (tag == .storex) x.src = root[x.src];
+                x.base = root[x.base];
+                x.index = root[x.index];
+            },
             inline .load, .store => |*x, tag| {
                 if (tag == .store) x.src = root[x.src];
                 if (l.address(x.base, x.disp)) |a| {
                     x.base, x.disp = a;
                 }
             },
-            inline .arith, .typed, .fcmp, .cbr => |*x| {
+            inline .arith, .typed, .fcmp, .cbr, .int, .cmp => |*x| {
                 x.a = root[x.a];
                 x.b = root[x.b];
             },
@@ -314,13 +324,23 @@ const Links = struct {
 fn eachRead(o: *const ir.Op, ctx: anytype) void {
     switch (o.*) {
         .@"const", .fconst, .br, .slot, .addr, .landingpad => {},
-        inline .copy, .cvt, .splat, .extract => |x| ctx.read(x.src),
+        inline .copy, .cvt, .splat, .extract, .un => |x| ctx.read(x.src),
+        .sel => |x| {
+            ctx.read(x.c);
+            ctx.read(x.a);
+            ctx.read(x.b);
+        },
+        inline .loadx, .storex => |x, tag| {
+            ctx.read(x.base);
+            ctx.read(x.index);
+            if (tag == .storex) ctx.read(x.src);
+        },
         .load => |x| ctx.read(x.base),
         .store => |x| {
             ctx.read(x.base);
             ctx.read(x.src);
         },
-        inline .arith, .typed, .fcmp, .cbr, .ret2 => |x| {
+        inline .arith, .typed, .fcmp, .cbr, .ret2, .int, .cmp => |x| {
             ctx.read(x.a);
             ctx.read(x.b);
         },

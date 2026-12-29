@@ -162,6 +162,10 @@ pub const Options = struct {
     /// v4i32 `mul` with SSE4.1 `pmulld`. null: when the build gate allows SSE4.1 and the host
     /// CPU has it (`cpu.host()`); false forces the SSE2 sequence.
     sse41: ?bool = null,
+    /// `clz`, `ctz` and `popcnt` with `lzcnt`, `tzcnt` and `popcnt`, under the same rule. False forces `bsr`
+    /// and `bsf`; `popcnt` has no such form and is refused (`error.UnsupportedType`), like the
+    /// float rounding ops without SSE4.1.
+    bit_counts: ?bool = null,
     /// Reports the frame and the call sites (object files; with `shorten_branches`).
     unwind: ?*unwind.Info = null,
     /// The object format's thread-local access sequence (`ir` `tlsaddr`): Mach-O TLV
@@ -188,6 +192,9 @@ pub const Stats = struct {
     coalesced: u32 = 0,
     /// Constant vregs kept out of register allocation (every use folded).
     excluded: u32 = 0,
+    /// Native stack bytes of an activation: return address, saved registers, slots and the largest
+    /// outgoing argument area. 0 when the compiler does not know (LLVM).
+    frame: u32 = 0,
 };
 
 /// Compiles `f` into `b` (a Builder). Run passes and serialize separately, or use `compile`.
@@ -267,13 +274,48 @@ fn planArith(c: anytype, k: *const Known) ArithPlan {
     return .{};
 }
 
-/// `cbr`: a static branch when both operands are known, else at most one imm32 (`b`, or `a`
+/// The low 32 bits as a sign-extended imm32.
+fn low32(k: i64) i32 {
+    return @truncate(k);
+}
+/// Whether `c` (an `int` op) divides with `div`/`idiv`: an unsigned division by a constant power of two
+/// is a shift or a mask.
+fn dividesInt(c: anytype, k: *const Known) bool {
+    return c.op.isDiv() and unsignedPow2(c, k) == null;
+}
+/// `log2` of the constant power of two `c` divides by (unsigned divisions only).
+fn unsignedPow2(c: anytype, k: *const Known) ?u6 {
+    const w32 = switch (c.op) {
+        .udiv32, .urem32 => true,
+        .udiv, .urem => false,
+        else => return null,
+    };
+    const v: u64 = @bitCast(k.get(c.b) orelse return null);
+    const d = if (w32) v & 0xFFFF_FFFF else v;
+    return if ((d != 0 and d & (d - 1) == 0)) @intCast(@ctz(d)) else null;
+}
+fn intTraps(op: ir.IntOp, a: i64, b: i64) bool {
+    return switch (op) {
+        .sdiv32, .srem32 => low32(b) == 0 or (low32(a) == std.math.minInt(i32) and low32(b) == -1),
+        .udiv32, .urem32 => low32(b) == 0,
+        .udiv, .urem => b == 0,
+        else => false,
+    };
+}
+
+/// `cbr` and `cmp`: a static branch when both operands are known, else at most one imm32 (`b`, or `a`
 /// with swapped operands).
 const CmpPlan = struct { a: ?i64 = null, b: ?i64 = null, static: ?bool = null };
 
 fn planCmp(c: anytype, k: *const Known) CmpPlan {
     const ka = k.get(c.a);
     const kb = k.get(c.b);
+    if (c.w32) {
+        if (ka != null and kb != null) return .{ .static = ir.cond32(c.cond, ka.?, kb.?) };
+        if (kb) |v| return .{ .b = low32(v) };
+        if (ka) |v| return .{ .a = low32(v) };
+        return .{};
+    }
     if (ka != null and kb != null) return .{ .static = ir.cond(c.cond, ka.?, kb.?) };
     if (kb) |v| if (fitsImm(v)) return .{ .b = v };
     if (ka) |v| if (fitsImm(v)) return .{ .a = v };
@@ -286,6 +328,13 @@ fn constDef(o: *const ir.Op, k: *const Known) ?i64 {
         .@"const" => |c| c.imm,
         .copy => |c| k.get(c.src), // float vregs are never known
         .arith => |c| planArith(c, k).value,
+        .int => |c| blk: {
+            const a = k.get(c.a) orelse break :blk null;
+            const b = k.get(c.b) orelse break :blk null;
+            break :blk if (intTraps(c.op, a, b)) null else ir.intArith(c.op, a, b);
+        },
+        .un => |c| if (!c.op.isInt()) null else if (k.get(c.src)) |v| @bitCast(@as(u64, @truncate(ir.unary(c.op, .i64, @as(u64, @bitCast(v)))))) else null,
+        .cmp => |c| if (planCmp(c, k).static) |v| @intFromBool(v) else null,
         else => null,
     };
 }
@@ -425,6 +474,60 @@ fn analyze(A: std.mem.Allocator, gpa: std.mem.Allocator, clobbers: *std.ArrayLis
                     } else {
                         needs[c.src] = true;
                     };
+                },
+                .int => |c| if (cd == null) {
+                    // A constant operand is an immediate or materialized in a scratch register.
+                    for ([2]ir.VReg{ c.a, c.b }) |v| if (k.get(v) == null) {
+                        needs[v] = true;
+                    };
+                    const comm = switch (c.op) {
+                        .add32, .mul32 => true,
+                        else => false,
+                    };
+                    if (dividesInt(c, &k)) {
+                        try clobbers.append(gpa, .{ .pos = pos, .mask = rax_rdx });
+                        H.reg(hints, c.a, .rax);
+                        H.reg(hints, c.dst, switch (c.op) {
+                            .sdiv32, .udiv32, .udiv => .rax,
+                            else => .rdx,
+                        });
+                    } else switch (c.op) {
+                        .shl32, .shr32, .sar32, .rotl32, .rotr32, .rotl, .rotr => if (k.get(c.b) == null) {
+                            try clobbers.append(gpa, .{ .pos = pos, .mask = rcx_m });
+                            H.reg(hints, c.b, .rcx);
+                        },
+                        else => {},
+                    }
+                    if (k.get(c.a) == null) H.vreg(hints, c.dst, c.a) else if (comm) H.vreg(hints, c.dst, c.b);
+                },
+                .un => |c| if (c.op.isFloat()) {
+                    H.vreg(fhints, c.dst, c.src);
+                } else if (c.op != .bits and cd == null and k.get(c.src) == null) {
+                    needs[c.src] = true;
+                    if (c.op.isInt()) H.vreg(hints, c.dst, c.src);
+                },
+                .cmp => |c| if (cd == null) {
+                    const p = planCmp(c, &k);
+                    if (p.a == null) needs[c.a] = true;
+                    if (p.b == null) needs[c.b] = true;
+                },
+                .sel => |c| {
+                    if (k.get(c.c) == null) needs[c.c] = true;
+                    if (c.ty == .i64) {
+                        for ([2]ir.VReg{ c.a, c.b }) |v| if (k.get(v) == null) {
+                            needs[v] = true;
+                        };
+                        H.vreg(hints, c.dst, if (k.get(c.a) == null) c.a else c.b);
+                    } else H.vreg(fhints, c.dst, c.a);
+                },
+                .loadx => |c| for ([2]ir.VReg{ c.base, c.index }) |v| if (k.get(v) == null) {
+                    needs[v] = true;
+                },
+                .storex => |c| {
+                    for ([2]ir.VReg{ c.base, c.index }) |v| if (k.get(v) == null) {
+                        needs[v] = true;
+                    };
+                    if (c.ty == .i64 and k.get(c.src) == null) needs[c.src] = true;
                 },
                 .typed => |c| H.vreg(fhints, c.dst, c.a),
                 .fcmp, .extract => {},
@@ -628,6 +731,8 @@ fn lowerInto(backing: std.mem.Allocator, f0: *const ir.Func, b: anytype, opts: O
     else if (has_calls and nsaved % 2 == 0) 8 else 0;
     const gate_sse41 = comptime x.build_gate == null or x.build_gate.?.contains(.SSE4_1);
     const sse41 = gate_sse41 and (opts.sse41 orelse if (cpu.host()) |h| h.contains(.SSE4_1) else false);
+    const gate_bits = comptime bld.gated(.lzcnt) and bld.gated(.tzcnt) and bld.gated(.popcnt);
+    const bit_counts = gate_bits and (opts.bit_counts orelse if (cpu.host()) |h| h.contains(.LZCNT) and h.contains(.BMI) and h.contains(.POPCNT) else false);
 
     const seg_next = try A.alloc(u32, if (res.seg_start.len == 0) 0 else res.seg_start.len - 1);
     if (seg_next.len != 0) @memcpy(seg_next, res.seg_start[0..seg_next.len]);
@@ -650,6 +755,8 @@ fn lowerInto(backing: std.mem.Allocator, f0: *const ir.Func, b: anytype, opts: O
         .call_start = call_start,
         .labels = labels,
         .sse41 = sse41,
+        .bit_counts = bit_counts,
+        .uses = try compareUses(A, f),
         .seg_next = seg_next,
         .func = f,
         .slot_offs = slot_offs,
@@ -715,11 +822,28 @@ fn lowerInto(backing: std.mem.Allocator, f0: *const ir.Func, b: anytype, opts: O
             }
             const ap: ArithPlan = if (o.* == .arith) planArith(o.arith, &s.k) else .{};
             const cd = if (o.* == .arith) ap.value else constDef(o, &s.k);
+            s.fuse = s.fuses(blk.ops.items[op_i..]);
             try s.lowerOp(o, cd, ap);
             if (o.def()) |d| s.k.set(d, cd);
         }
     }
-    return .{ .spills = res.spills, .slots = res.num_slots, .nodes = b.count(), .folded_imm = s.folded_imm, .folded_mem = s.folded_mem, .segments = @intCast(res.segs.len), .coalesced = res.coalesced, .excluded = an.excluded };
+    return .{ .spills = res.spills, .slots = res.num_slots, .nodes = b.count(), .folded_imm = s.folded_imm, .folded_mem = s.folded_mem, .segments = @intCast(res.segs.len), .coalesced = res.coalesced, .excluded = an.excluded, .frame = slot_bytes * (1 + @as(u32, @intFromBool(use_rbp)) + nsaved) + adj + s.out_args };
+}
+
+/// Uses of every vreg, when `f` has compares a branch or `sel` may take the flags of (`Lowering.fuses`).
+fn compareUses(A: std.mem.Allocator, f: *const ir.Func) ![]const u8 {
+    const any = any: {
+        for (f.blocks.items) |blk| for (blk.ops.items) |o| if (o == .cmp or o == .fcmp) break :any true;
+        break :any false;
+    };
+    if (!any) return &.{};
+    const n = try A.alloc(u8, @max(f.num_vregs, 1));
+    @memset(n, 0);
+    var buf: [ir.max_args]ir.VReg = undefined;
+    for (f.blocks.items) |blk| for (blk.ops.items) |o| for (o.uses(&buf)) |v| {
+        n[v] +|= 1;
+    };
+    return n;
 }
 
 fn loadKind(w: ir.Width, signed: bool) bld.LoadN {
@@ -781,6 +905,10 @@ fn invertCond(c: x.Cond) x.Cond {
     return @fromBackingInt(@backingInt(c) ^ 1);
 }
 
+/// Condition the flags hold after a compare. `eq`/`ne` are a float equality, which also reads PF
+/// (`ucomis` sets ZF and PF when unordered).
+const Flags = union(enum) { cc: x.Cond, eq, ne };
+
 const Loc = union(enum) { reg: Gp, mem: x.Mem };
 const FLoc = union(enum) { reg: Xmm, mem: x.Mem };
 const Src = union(enum) { reg: Gp, imm: i64, mem: x.Mem };
@@ -807,6 +935,15 @@ fn Lowering(comptime B: type) type {
         ncall: u32 = 0,
         labels: []const bld.Label,
         sse41: bool,
+        bit_counts: bool,
+        /// Use counts of the vregs (`compareUses`).
+        uses: []const u8,
+        /// The compare being lowered only sets the flags: the next op reads them.
+        fuse: bool = false,
+        /// Flags set by the previous op (`fuse`).
+        flags: ?Flags = null,
+        /// Largest outgoing argument area (`Stats.frame`).
+        out_args: u32 = 0,
         /// `segReg` cursors: index of the next segment of each vreg in `res.segs`.
         seg_next: []u32,
         /// Next entry of `res.load_order` (segments loaded at their first position, by position).
@@ -1273,6 +1410,42 @@ fn Lowering(comptime B: type) type {
                     }
                     try s.fput(c.dst, w);
                 },
+                .int => |c| if (cd) |k| try s.setConst(c.dst, k) else try s.int(c),
+                .un => |c| if (cd) |k| try s.setConst(c.dst, k) else try s.unary(c),
+                .cmp => |c| if (cd) |k| try s.setConst(c.dst, k) else try s.cmp(c),
+                .sel => |c| try s.sel(c),
+                .loadx => |c| {
+                    const m = try s.indexed(c);
+                    if (c.ty == .i64) {
+                        const w = s.dst(c.dst);
+                        if (c.width == .w64) try b.emit(.movRM, .{ w, m }) else try b.emit(.loadN, .{ loadKind(c.width, c.signed), w, m });
+                        try s.put(c.dst, w);
+                    } else {
+                        const w = s.fdst(c.dst);
+                        try b.emit(.sseRM, .{ movFor(c.ty, false), w, m });
+                        try s.fput(c.dst, w);
+                    }
+                },
+                .storex => |c| {
+                    var m = try s.indexed(c);
+                    if (c.ty != .i64) return b.emit(.sseMR, .{ movFor(c.ty, false), m, try s.fsrc(c.src, fs0) });
+                    const known = s.k.get(c.src);
+                    if (c.width == .w64) if (known) |k| if (fitsImm(k)) {
+                        s.folded_imm += 1;
+                        return b.emit(.movMI, .{ m, @intCast(k) });
+                    };
+                    const l: ?Loc = if (known == null) try s.loc(c.src) else null;
+                    const r = if (l != null and l.? == .reg) l.?.reg else blk: {
+                        // The address may hold both scratch registers.
+                        if (m.index == s0) {
+                            try b.emit(.lea, .{ s1, m });
+                            m = x.ptr(s1, 0);
+                        }
+                        if (l) |q| try s.movTo(s0, q) else try s.materialize(s0, known.?);
+                        break :blk s0;
+                    };
+                    if (c.width == .w64) try b.emit(.movMR, .{ m, r }) else try b.emit(.storeN, .{ storeKind(c.width), m, r });
+                },
                 .typed => |c| try s.typed(c),
                 .fcmp => |c| try s.fcmp(c),
                 .cvt => |c| try s.cvt(c),
@@ -1472,42 +1645,467 @@ fn Lowering(comptime B: type) type {
             try s.put(c.dst, r);
         }
 
-        fn cbr(s: *Self, c: anytype) !void {
+        /// Whether the next op is the only reader of the compare `ops[0]` and takes its flags: a `cbr` on
+        /// the result being (non)zero, or a `sel` on it.
+        fn fuses(s: *const Self, ops: []const ir.Op) bool {
+            const d = switch (ops[0]) {
+                .cmp => |c| if (planCmp(c, &s.k).static != null) return false else c.dst,
+                .fcmp => |c| c.dst,
+                else => return false,
+            };
+            if (ops.len < 2 or s.uses[d] != 1) return false;
+            return switch (ops[1]) {
+                .cbr => |c| c.a == d and c.b != d and (c.cond == .ne or c.cond == .eq) and s.k.get(c.b) == 0,
+                .sel => |c| c.c == d and c.a != d and c.b != d,
+                else => false,
+            };
+        }
+
+        /// Compares `c.a` with `c.b` (`cbr`, `cmp`; not static); the condition the flags then hold.
+        fn compare(s: *Self, c: anytype) !x.Cond {
             const b = s.b;
             const p = planCmp(c, &s.k);
-            if (p.static) |taken| {
+            var cc_ = condOf(c.cond);
+            if (p.b != null or p.a != null) {
+                const k = (p.b orelse p.a).?;
+                if (p.b == null) cc_ = swapCond(cc_);
+                s.folded_imm += 1;
+                const r = try s.src(if (p.b != null) c.a else c.b, s0);
+                if (c.w32) {
+                    if (k == 0) try b.emit(.test32RR, .{ r, r }) else try b.emit(.alu32RI, .{ .cmp, r, @intCast(k) });
+                } else if (k == 0) try b.emit(.testRR, .{ r, r }) else try b.emit(.cmpRI, .{ r, @intCast(k) });
+                return cc_;
+            }
+            const la = try s.loc(c.a);
+            const lb = try s.loc(c.b);
+            var l = la;
+            var r = lb;
+            if (la == .mem and lb == .reg) {
+                l = lb;
+                r = la;
+                cc_ = swapCond(cc_);
+            } else if (la == .mem) {
+                try b.emit(.movRM, .{ s0, la.mem });
+                l = .{ .reg = s0 };
+            }
+            switch (r) {
+                .reg => |q| if (c.w32) try b.emit(.alu32RR, .{ .cmp, l.reg, q }) else try b.emit(.cmpRR, .{ l.reg, q }),
+                .mem => |m| {
+                    s.folded_mem += 1;
+                    if (c.w32) try b.emit(.alu32RM, .{ .cmp, l.reg, m }) else try b.emit(.aluRM, .{ .cmp, l.reg, m });
+                },
+            }
+            return cc_;
+        }
+
+        fn cbr(s: *Self, c: anytype) !void {
+            const b = s.b;
+            if (s.flags) |fl| {
+                s.flags = null;
+                // The branch reads `flags != 0` (or `== 0`).
+                const then = if (c.cond == .ne) c.then else c.@"else";
+                const els = if (c.cond == .ne) c.@"else" else c.then;
+                switch (fl) {
+                    .cc => |q| try s.branch(q, then, els),
+                    .eq => {
+                        if (then != els) try b.emit(.jcc, .{ .p, s.labels[els] });
+                        try s.branch(.e, then, els);
+                    },
+                    .ne => {
+                        if (then != els) try b.emit(.jcc, .{ .p, s.labels[then] });
+                        try s.branch(.ne, then, els);
+                    },
+                }
+                return;
+            }
+            if (planCmp(c, &s.k).static) |taken| {
                 const tg = if (taken) c.then else c.@"else";
                 if (tg != s.next) try b.emit(.jmp, .{s.labels[tg]});
                 return;
             }
-            var cond = condOf(c.cond);
-            if (p.b != null or p.a != null) {
-                const k = (p.b orelse p.a).?;
-                if (p.b == null) cond = swapCond(cond);
-                s.folded_imm += 1;
-                const r = try s.src(if (p.b != null) c.a else c.b, s0);
-                if (k == 0) try b.emit(.testRR, .{ r, r }) else try b.emit(.cmpRI, .{ r, @intCast(k) });
-            } else {
-                const la = try s.loc(c.a);
-                const lb = try s.loc(c.b);
-                if (la == .reg) {
-                    switch (lb) {
-                        .reg => |q| try b.emit(.cmpRR, .{ la.reg, q }),
-                        .mem => |m| {
-                            s.folded_mem += 1;
-                            try b.emit(.aluRM, .{ .cmp, la.reg, m });
-                        },
-                    }
-                } else if (lb == .reg) {
-                    s.folded_mem += 1;
-                    try b.emit(.aluRM, .{ .cmp, lb.reg, la.mem });
-                    cond = swapCond(cond);
-                } else {
-                    try b.emit(.movRM, .{ s0, la.mem });
-                    try b.emit(.aluRM, .{ .cmp, s0, lb.mem });
-                }
+            try s.branch(try s.compare(c), c.then, c.@"else");
+        }
+
+        /// `cmp` into 0/1.
+        fn cmp(s: *Self, c: anytype) !void {
+            const b = s.b;
+            if (s.fuse) {
+                s.flags = .{ .cc = try s.compare(c) };
+                return;
             }
-            try s.branch(cond, c.then, c.@"else");
+            const w = s.dst(c.dst);
+            // `xor` before the compare unless the result register is one of its operands.
+            var clear = w != s0;
+            const p = planCmp(c, &s.k);
+            for ([2]ir.VReg{ c.a, c.b }, [2]bool{ p.a != null, p.b != null }) |v, folded| if (!folded) {
+                const l = try s.loc(v);
+                if (l == .reg and l.reg == w) clear = false;
+            };
+            if (clear) try b.emit(.zero32, .{w});
+            const cc_ = try s.compare(c);
+            try b.emit(.setcc, .{ cc_, w });
+            if (!clear) try b.emit(.movzxB, .{ w, w });
+            try s.put(c.dst, w);
+        }
+
+        /// `r = k` without touching the flags.
+        fn load(s: *Self, r: Gp, k: i64) !void {
+            if (k == 0) try s.b.emit(.mov32RI, .{ r, 0 }) else try s.b.emit(.movRI, .{ r, k });
+        }
+
+        fn sel(s: *Self, c: anytype) !void {
+            const b = s.b;
+            const fl: Flags = s.flags orelse blk: {
+                const r = if (s.k.get(c.c)) |k| r: {
+                    try s.load(s1, k);
+                    break :r s1;
+                } else try s.src(c.c, s1);
+                try b.emit(.testRR, .{ r, r });
+                break :blk .{ .cc = .ne };
+            };
+            s.flags = null;
+            // Only moves from here on: the flags stay.
+            if (c.ty != .i64) {
+                const w = s.fdst(c.dst);
+                const la = s.floc(c.a);
+                const lb = s.floc(c.b);
+                // `w` holds one operand; branch around loading the other one.
+                const has_b = lb == .reg and lb.reg == w;
+                if (!has_b) try s.fmov(w, la, c.ty);
+                if (has_b and la == .reg and la.reg == w) return s.fput(c.dst, w);
+                const done = try b.newLabel();
+                const other = if (has_b) la else lb;
+                switch (fl) {
+                    .cc => |q| try b.emit(.jcc, .{ if (has_b) invertCond(q) else q, done }),
+                    // `eq` is ZF=1 and PF=0; `ne` its negation.
+                    .eq, .ne => {
+                        const holds = (fl == .eq) != has_b; // `w` is right when ZF=1 and PF=0
+                        if (holds) {
+                            const take = try b.newLabel();
+                            try b.emit(.jcc, .{ .p, take });
+                            try b.emit(.jcc, .{ .e, done });
+                            try b.bind(take);
+                        } else {
+                            try b.emit(.jcc, .{ .p, done });
+                            try b.emit(.jcc, .{ .ne, done });
+                        }
+                    },
+                }
+                try s.fmov(w, other, c.ty);
+                try b.bind(done);
+                return s.fput(c.dst, w);
+            }
+            const w = s.dst(c.dst);
+            const ka = s.k.get(c.a);
+            const kb = s.k.get(c.b);
+            const la: ?Loc = if (ka == null) try s.loc(c.a) else null;
+            const lb: ?Loc = if (kb == null) try s.loc(c.b) else null;
+            // `w` first holds the operand of `first`, then the other one is moved in under the
+            // opposite condition.
+            const a_in_w = la != null and la.? == .reg and la.?.reg == w;
+            // (`ne` prefers b first: with `w` right when ZF=1 and PF=0 two moves do.)
+            const b_first = (lb != null and lb.? == .reg and lb.?.reg == w) or (fl == .ne and !a_in_w);
+            const l0, const k0 = if (b_first) .{ lb, kb } else .{ la, ka };
+            const l1, const k1 = if (b_first) .{ la, ka } else .{ lb, kb };
+            if (l0) |l| try s.movTo(w, l) else try s.load(w, k0.?);
+            const o: Gp = if (l1) |l| switch (l) {
+                .reg => |r| r,
+                .mem => |m| blk: {
+                    try b.emit(.movRM, .{ s1, m });
+                    break :blk s1;
+                },
+            } else blk: {
+                try s.load(s1, k1.?);
+                break :blk s1;
+            };
+            switch (fl) {
+                .cc => |q| try b.emit(.cmov, .{ if (b_first) q else invertCond(q), w, o }),
+                .eq, .ne => if ((fl == .eq) != b_first) {
+                    // `w` is right when ZF=1 and PF=0.
+                    try b.emit(.cmov, .{ .ne, w, o });
+                    try b.emit(.cmov, .{ .p, w, o });
+                } else {
+                    // `o` is right when ZF=1 and PF=0: undo the move when unordered.
+                    // `w` is an operand's register here, so r10 is free.
+                    std.debug.assert(w != s0 and o != s0);
+                    try b.emit(.movRR, .{ s0, w });
+                    try b.emit(.cmov, .{ .e, w, o });
+                    try b.emit(.cmov, .{ .p, w, s0 });
+                },
+            }
+            try s.put(c.dst, w);
+        }
+
+        /// Address of an indexed memory op; a spilled base is loaded into r11 and a spilled index into r10.
+        fn indexed(s: *Self, c: anytype) !x.Mem {
+            if (s.k.get(c.index)) |k| if (std.math.cast(i32, k +| c.disp)) |d| return x.ptr(try s.base(c.base), d);
+            const r = try s.base(c.base);
+            const i = if (s.k.get(c.index)) |k| blk: {
+                try s.materialize(s0, k);
+                break :blk s0;
+            } else try s.src(c.index, s0);
+            return x.ptrIdx(r, i, .x1, c.disp);
+        }
+
+        // ---- machine integers ----
+        fn int(s: *Self, c: anytype) !void {
+            const b = s.b;
+            if (unsignedPow2(c, &s.k)) |sh| {
+                const w = s.dst(c.dst);
+                const la = try s.loc(c.a);
+                s.folded_imm += 1;
+                switch (c.op) {
+                    .udiv, .udiv32 => {
+                        try s.movTo(w, la);
+                        if (sh != 0) {
+                            try b.emit(.shiftI, .{ .shr, c.op == .udiv, w, sh });
+                        } else if (c.op == .udiv32) try b.emit(.ext, .{ .zx32, w, w });
+                    },
+                    else => if (sh <= 31) {
+                        try s.movTo(w, la);
+                        try b.emit(.alu32RI, .{ .@"and", w, @intCast((@as(i64, 1) << sh) - 1) });
+                    } else {
+                        const r = try s.src(c.a, s0);
+                        try b.emit(.movRI, .{ s1, (@as(i64, 1) << @intCast(sh)) -% 1 });
+                        try b.emit(.aluRR, .{ .@"and", s1, r });
+                        try b.emit(.movRR, .{ w, s1 });
+                    },
+                }
+                return s.put(c.dst, w);
+            }
+            const w32 = c.op.is32();
+            switch (c.op) {
+                .sdiv32, .srem32, .udiv32, .urem32, .udiv, .urem => {
+                    var divisor: Gp = s1;
+                    if (s.k.get(c.b)) |k| {
+                        try s.materialize(s1, if (w32) @as(u32, @truncate(@as(u64, @bitCast(k)))) else k);
+                    } else switch (try s.loc(c.b)) {
+                        .reg => |r| if (r == .rax or r == .rdx) try b.emit(.movRR, .{ s1, r }) else {
+                            divisor = r;
+                        },
+                        .mem => |m| try b.emit(.movRM, .{ s1, m }),
+                    }
+                    if (s.k.get(c.a)) |k| try s.materialize(.rax, k) else try s.movTo(.rax, try s.loc(c.a));
+                    const signed = c.op == .sdiv32 or c.op == .srem32;
+                    if (signed) try b.add(.cdq) else try b.emit(.zero32, .{.rdx});
+                    try b.emit(.divR, .{ if (signed) .idiv else .div, !w32, divisor });
+                    return s.put(c.dst, switch (c.op) {
+                        .sdiv32, .udiv32, .udiv => .rax,
+                        else => .rdx,
+                    });
+                },
+                .shl32, .shr32, .sar32, .rotl32, .rotr32, .rotl, .rotr => return s.shiftRot(c, w32),
+                .add32, .sub32, .mul32 => {},
+            }
+            const w = s.dst(c.dst);
+            var ka = s.k.get(c.a);
+            var kb = s.k.get(c.b);
+            var va = c.a;
+            var vb = c.b;
+            if (c.op != .sub32 and ka != null and kb == null) {
+                std.mem.swap(?i64, &ka, &kb);
+                std.mem.swap(ir.VReg, &va, &vb);
+            }
+            if (ka) |k| {
+                // imm - b
+                const lb = try s.loc(vb);
+                const r = if (lb == .reg and lb.reg == w) s0 else w;
+                try s.materialize(r, low32(k));
+                try s.op32(.sub, r, lb);
+                return s.put(c.dst, r);
+            }
+            const la = try s.loc(va);
+            if (kb) |k64| {
+                const k = low32(k64);
+                s.folded_imm += 1;
+                if (c.op == .mul32) {
+                    if (pow2Shift(@as(u32, @bitCast(k)))) |sh| {
+                        try s.movTo(w, la);
+                        if (sh != 0) try b.emit(.shiftI, .{ .shl, false, w, sh }) else try b.emit(.ext, .{ .zx32, w, w });
+                    } else if (la == .reg) {
+                        try b.emit(.imul32RRI, .{ w, la.reg, k });
+                    } else {
+                        try s.movTo(w, la);
+                        try b.emit(.imul32RRI, .{ w, w, k });
+                    }
+                } else if (la == .reg and la.reg != w) {
+                    try b.emit(.lea32, .{ w, x.ptr(la.reg, if (c.op == .add32) k else 0 -% k) });
+                } else {
+                    try s.movTo(w, la);
+                    try b.emit(.alu32RI, .{ if (c.op == .add32) .add else .sub, w, k });
+                }
+                return s.put(c.dst, w);
+            }
+            const lb = try s.loc(vb);
+            if (la == .reg and la.reg == w) {
+                try s.op32(alu32Of(c.op), w, lb);
+            } else if (lb == .reg and lb.reg == w) {
+                if (c.op == .sub32) {
+                    try s.movTo(s0, la);
+                    try s.op32(.sub, s0, lb);
+                    return s.put(c.dst, s0);
+                }
+                try s.op32(alu32Of(c.op), w, la);
+            } else if (c.op == .add32 and la == .reg and lb == .reg) {
+                try b.emit(.lea32, .{ w, x.ptrIdx(la.reg, lb.reg, .x1, 0) });
+            } else {
+                try s.movTo(w, la);
+                try s.op32(alu32Of(c.op), w, lb);
+            }
+            try s.put(c.dst, w);
+        }
+        /// The ALU op of `op`; null for `mul32`.
+        fn alu32Of(op: ir.IntOp) ?x.Alu {
+            return switch (op) {
+                .add32 => .add,
+                .sub32 => .sub,
+                else => null,
+            };
+        }
+        /// `w = w op l` on 32 bits (`imul` for a null `op`).
+        fn op32(s: *Self, op: ?x.Alu, w: Gp, l: Loc) !void {
+            switch (l) {
+                .reg => |r| if (op) |q| try s.b.emit(.alu32RR, .{ q, w, r }) else try s.b.emit(.imul32RR, .{ w, r }),
+                .mem => |m| {
+                    s.folded_mem += 1;
+                    if (op) |q| try s.b.emit(.alu32RM, .{ q, w, m }) else try s.b.emit(.imul32RM, .{ w, m });
+                },
+            }
+        }
+
+        /// 32-bit shifts and all rotates, placed as in `shift`.
+        fn shiftRot(s: *Self, c: anytype, w32: bool) !void {
+            const b = s.b;
+            const kind: bld.ShiftRot = switch (c.op) {
+                .shl32 => .shl,
+                .shr32 => .shr,
+                .sar32 => .sar,
+                .rotl32, .rotl => .rol,
+                else => .ror,
+            };
+            const w = s.dst(c.dst);
+            const ka = s.k.get(c.a);
+            if (s.k.get(c.b)) |k| {
+                s.folded_imm += 1;
+                try s.movTo(w, try s.loc(c.a));
+                const sh: u8 = @intCast(k & @as(i64, if (w32) 31 else 63));
+                if (sh != 0) try b.emit(.shiftI, .{ kind, !w32, w, sh }) else if (w32) try b.emit(.ext, .{ .zx32, w, w });
+                return s.put(c.dst, w);
+            }
+            const lb = try s.loc(c.b);
+            const la: ?Loc = if (ka == null) try s.loc(c.a) else null;
+            const a_in_rcx = if (la) |l| l == .reg and l.reg == .rcx else false;
+            const r = if (w == .rcx or a_in_rcx) s0 else w;
+            if (r == s0) {
+                if (la) |l| try s.movTo(s0, l) else try s.materialize(s0, ka.?);
+                try s.movTo(.rcx, lb);
+            } else {
+                // rcx first: `w` may hold b (b dies here), never a.
+                try s.movTo(.rcx, lb);
+                if (la) |l| try s.movTo(w, l) else try s.materialize(w, ka.?);
+            }
+            try b.emit(.shiftCl, .{ kind, !w32, r });
+            try s.put(c.dst, r);
+        }
+
+        fn unary(s: *Self, c: anytype) !void {
+            const b = s.b;
+            switch (c.op) {
+                .zext32, .sext8, .sext16, .sext32 => {
+                    const kind: bld.LoadN = switch (c.op) {
+                        .zext32 => .zx32,
+                        .sext8 => .sx8,
+                        .sext16 => .sx16,
+                        else => .sx32,
+                    };
+                    const w = s.dst(c.dst);
+                    switch (try s.loc(c.src)) {
+                        .reg => |r| try b.emit(.ext, .{ kind, w, r }),
+                        .mem => |m| try b.emit(.loadN, .{ kind, w, m }),
+                    }
+                    try s.put(c.dst, w);
+                },
+                .clz32, .ctz32, .popcnt32, .clz, .ctz, .popcnt => {
+                    const wide = c.op == .clz or c.op == .ctz or c.op == .popcnt;
+                    const r = try s.src(c.src, s0);
+                    if (s.bit_counts) {
+                        const w = s.dst(c.dst);
+                        try b.emit(.bitCount, .{ switch (c.op) {
+                            .clz32, .clz => bld.BitCount.lzcnt,
+                            .ctz32, .ctz => .tzcnt,
+                            else => .popcnt,
+                        }, wide, w, r });
+                        return s.put(c.dst, w);
+                    }
+                    const width: i32 = if (wide) 64 else 32;
+                    switch (c.op) {
+                        // bsr/bsf set ZF and leave the result undefined for 0.
+                        .clz32, .clz => {
+                            try b.emit(.bitCount, .{ .bsr, wide, s0, r });
+                            try b.emit(.movRI, .{ s1, 2 * width - 1 });
+                            try b.emit(.cmov, .{ .e, s0, s1 });
+                            try b.emit(.alu32RI, .{ .xor, s0, width - 1 });
+                        },
+                        .ctz32, .ctz => {
+                            try b.emit(.bitCount, .{ .bsf, wide, s0, r });
+                            try b.emit(.movRI, .{ s1, width });
+                            try b.emit(.cmov, .{ .e, s0, s1 });
+                        },
+                        else => return error.UnsupportedType,
+                    }
+                    try s.put(c.dst, s0);
+                },
+                .bits => {
+                    const w = s.dst(c.dst);
+                    switch (s.floc(c.src)) {
+                        .reg => |r| if (c.ty == .f64) try b.emit(.movqRX, .{ w, r }) else try b.emit(.movdRX, .{ w, r }),
+                        .mem => |m| if (c.ty == .f64) try b.emit(.movRM, .{ w, m }) else try b.emit(.loadN, .{ .zx32, w, m }),
+                    }
+                    try s.put(c.dst, w);
+                },
+                .frombits => {
+                    const w = s.fdst(c.dst);
+                    const r = if (s.k.get(c.src)) |k| blk: {
+                        try s.materialize(s0, k);
+                        break :blk s0;
+                    } else try s.src(c.src, s0);
+                    if (c.ty == .f64) try b.emit(.movqXR, .{ w, r }) else try b.emit(.movdXR, .{ w, r });
+                    try s.fput(c.dst, w);
+                },
+                .sqrt => {
+                    const w = s.fdst(c.dst);
+                    const l = s.floc(c.src);
+                    // Break the false dependency on the upper lanes of the result register.
+                    if (l != .reg or l.reg != w) try b.emit(.sseRR, .{ .xorps, w, w });
+                    try s.sseOp(if (c.ty == .f64) .sqrtsd else .sqrtss, w, l);
+                    try s.fput(c.dst, w);
+                },
+                .abs, .neg => {
+                    const w = s.fdst(c.dst);
+                    const sign: i64 = if (c.ty == .f64) std.math.minInt(i64) else 1 << 31;
+                    const ones: i64 = if (c.ty == .f64) -1 else 0xFFFF_FFFF;
+                    try b.emit(.movRI, .{ s0, if (c.op == .neg) sign else ones ^ sign });
+                    try b.emit(.movqXR, .{ fs1, s0 });
+                    try s.fmov(w, s.floc(c.src), c.ty);
+                    try b.emit(.sseRR, .{ if (c.op == .neg) .pxor else .pand, w, fs1 });
+                    try s.fput(c.dst, w);
+                },
+                .ceil, .floor, .trunc, .nearest => {
+                    if (!s.sse41) return error.UnsupportedType;
+                    const w = s.fdst(c.dst);
+                    const r = try s.fsrc(c.src, fs0);
+                    if (r != w) try b.emit(.sseRR, .{ .xorps, w, w });
+                    // Bits 0..1 are the rounding mode; bit 3 keeps the inexact flag clear.
+                    const mode: u8 = switch (c.op) {
+                        .nearest => 8,
+                        .floor => 9,
+                        .ceil => 10,
+                        else => 11,
+                    };
+                    try b.emit(.round, .{ if (c.ty == .f64) .roundsd else .roundss, w, r, mode });
+                    try s.fput(c.dst, w);
+                },
+            }
         }
 
         /// Conditional branch by layout: fall through to the next block when possible.
@@ -1557,6 +2155,7 @@ fn Lowering(comptime B: type) type {
             if (c.sym != ir.no_sym) try b.emit(.callSym, .{c.sym}) else try b.emit(.callAbs, .{c.addr});
             try s.callSite(c, site);
             const pop: u32 = cc.shadow + pad + 8 * @as(u32, @intCast(nstack));
+            s.out_args = @max(s.out_args, pop);
             if (pop != 0) try b.emit(.addRI, .{ .rsp, @intCast(pop) });
             var result: Gp = .rax;
             for (saves) |v| if (v != c.dst) {
@@ -1583,6 +2182,7 @@ fn Lowering(comptime B: type) type {
             var places: [ir.max_args]abi.Place = undefined;
             const stack = std.mem.alignForward(u32, callPlaces(s.types, c, &places), abi.stack_align);
             const ps = c.params();
+            s.out_args = @max(s.out_args, stack);
             if (stack != 0) {
                 try b.emit(.subRI, .{ .rsp, @intCast(stack) });
                 for (ps, places[0..ps.len]) |a, p| if (p == .stack) {
@@ -1782,6 +2382,17 @@ fn Lowering(comptime B: type) type {
         fn fcmp(s: *Self, c: anytype) !void {
             const b = s.b;
             const ucomi: bld.SseOp = if (c.ty == .f64) .ucomisd else .ucomiss;
+            if (s.fuse) {
+                const rev = c.cond == .lt or c.cond == .le;
+                try s.sseOp(ucomi, try s.fsrc(if (rev) c.b else c.a, fs0), s.floc(if (rev) c.a else c.b));
+                s.flags = switch (c.cond) {
+                    .eq => .eq,
+                    .ne => .ne,
+                    .lt, .gt => .{ .cc = .a },
+                    .le, .ge => .{ .cc = .ae },
+                };
+                return;
+            }
             const w = s.dst(c.dst);
             const two = c.cond == .eq or c.cond == .ne;
             // Zero the result registers before the compare (xor clobbers flags).

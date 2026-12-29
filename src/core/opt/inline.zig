@@ -305,10 +305,24 @@ fn cloneOp(a: std.mem.Allocator, op: ir.Op, m: []const ir.VReg, base: u32) std.m
     var o = op;
     switch (o) {
         .@"const", .fconst, .slot, .addr, .landingpad => {},
-        inline .copy, .cvt, .splat, .extract => |*x| x.src = m[x.src],
-        inline .arith, .typed, .fcmp => |*x| {
+        inline .copy, .cvt, .splat, .extract, .un => |*x| x.src = m[x.src],
+        inline .arith, .typed, .fcmp, .int, .cmp => |*x| {
             x.a = m[x.a];
             x.b = m[x.b];
+        },
+        .sel => |*x| {
+            x.c = m[x.c];
+            x.a = m[x.a];
+            x.b = m[x.b];
+        },
+        .loadx => |*x| {
+            x.base = m[x.base];
+            x.index = m[x.index];
+        },
+        .storex => |*x| {
+            x.base = m[x.base];
+            x.index = m[x.index];
+            x.src = m[x.src];
         },
         .load => |*x| x.base = m[x.base],
         .store => |*x| {
@@ -338,7 +352,7 @@ fn cloneOp(a: std.mem.Allocator, op: ir.Op, m: []const ir.VReg, base: u32) std.m
         .ret, .ret2 => unreachable,
     }
     switch (o) {
-        inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract => |*x| x.dst = m[x.dst],
+        inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract, .int, .un, .cmp, .sel, .loadx => |*x| x.dst = m[x.dst],
         else => {},
     }
     return o;
