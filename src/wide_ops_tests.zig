@@ -377,11 +377,16 @@ const Fuzz = struct {
             for (0..z.rng.intRangeAtMost(u32, 3, 12)) |_| try z.op();
             if (bi + 1 == blocks) break;
             const far = z.rng.intRangeAtMost(u32, @intCast(bi + 1), blocks - 1);
-            switch (z.rng.uintLessThan(u32, 5)) {
+            switch (z.rng.uintLessThan(u32, 6)) {
                 0 => if (bi > 0) try s.line("  v24 = add v24 v25\n  cbr lt v24 v26 b{d} b{d}", .{ z.rng.intRangeAtMost(u32, 1, @intCast(bi)), bi + 1 }) else try s.line("  br b1", .{}),
                 1 => try s.line("  cbr32 {s} v{d} v{d} b{d} b{d}", .{ z.one(ir.CondCode), z.int(), z.int(), far, bi + 1 }),
                 2 => try s.line("  v31 = const 0\n  v29 = cmp32 {s} v{d} v{d}\n  cbr {s} v29 v31 b{d} b{d}", .{ z.one(ir.CondCode), z.int(), z.int(), if (z.rng.boolean()) "ne" else "eq", bi + 1, far }),
                 3 => try s.line("  v31 = const 0\n  v29 = fcmp.f64 {s} v{d} v{d}\n  cbr {s} v29 v31 b{d} b{d}", .{ z.one(ir.FCond), z.f64v(), z.f64v(), if (z.rng.boolean()) "ne" else "eq", far, bi + 1 }),
+                4 => {
+                    try s.out.print(t.allocator, "  brtable v{d}", .{if (z.rng.boolean()) z.int() else 24});
+                    for (0..z.rng.intRangeAtMost(usize, 1, 9)) |_| try s.out.print(t.allocator, " b{d}", .{z.rng.intRangeAtMost(u32, @intCast(bi + 1), blocks - 1)});
+                    try s.line("", .{});
+                },
                 else => try s.line("  cbr {s} v{d} v{d} b{d} b{d}", .{ z.one(ir.CondCode), z.int(), z.int(), bi + 1, far }),
             }
         }

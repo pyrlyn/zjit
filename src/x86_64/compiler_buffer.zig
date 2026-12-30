@@ -101,6 +101,11 @@ pub const Buffer = struct {
                 });
                 if (tag == .jmp) b.dead = true;
             },
+            .tableEntry => {
+                if (args[0].id >= b.labels.items.len) return error.InvalidLabel;
+                try bld.Instr.emitSpecialTyped(A.init(b.cb), tag, .{ .{ .id = 0 }, args[1], args[2] }, &.{b.labels.items[args[0].id].code});
+                b.dead = args[2];
+            },
             .call, .jmp8, .jmp32, .jcc8, .jcc32 => @compileError("Compiler sink expects unsized branches and absolute calls"),
             else => {
                 const special = comptime blk: {

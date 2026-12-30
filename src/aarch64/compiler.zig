@@ -247,6 +247,17 @@ pub const enc = struct {
     pub fn blr(n: u5) u32 {
         return 0xD63F0000 | u(n) << 5;
     }
+    pub fn br(n: u5) u32 {
+        return 0xD61F0000 | u(n) << 5;
+    }
+    /// adr x<d>, . + 4 * `words`.
+    pub fn adrWords(d: u5, words: u19) u32 {
+        return 0x10000000 | u(words) << 5 | d;
+    }
+    /// ldrsw x<t>, [x<n>, w<m>, uxtw #2].
+    pub fn ldrswIndex(rt: u5, n: u5, m: u5) u32 {
+        return 0xB8A05800 | u(m) << 16 | u(n) << 5 | rt;
+    }
     pub const ret: u32 = 0xD65F03C0;
     /// b.cond / cbz / cbnz over the next instruction (+8).
     pub fn bcondSkip(cond: u4) u32 {
@@ -783,6 +794,7 @@ inline fn analyze(o: *const ir.Op, an: *Analysis, ctx: anytype) ra.Error!u8 {
             c.set(x.dst, null);
         },
         .br => {},
+        .brtable => |x| if (x.targets.len != 1 and c.get(x.index) == null) try U.gp(needs, ctx, x.index),
         .copy => |x| {
             const k = c.get(x.src);
             const reg = k == null or movLen(@bitCast(k.?)) != 1;
@@ -975,6 +987,7 @@ inline fn forUses(o: *const ir.Op, ctx: anytype) void {
             ctx.use(x.index);
             ctx.use(x.src);
         },
+        .brtable => |x| ctx.use(x.index),
         .ret => |v| ctx.use(v),
         .ret2 => |x| {
             ctx.use(x.a);
@@ -1136,7 +1149,7 @@ fn Source(comptime class: ?rc.Class) type {
                 // Uses selected by `m`, then the definition; pure definitions of unneeded
                 // vregs (emitted as nothing) report neither.
                 switch (o.*) {
-                    .br, .@"const", .arith, .cbr, .slot, .addr, .landingpad, .int, .cmp => {},
+                    .br, .brtable, .@"const", .arith, .cbr, .slot, .addr, .landingpad, .int, .cmp => {},
                     .un => |x| if (needs[x.dst]) {
                         if (x.op.from(x.ty) != .i64) try collector.use(x.src);
                         if (x.op.to(x.ty) != .i64) try collector.def(x.dst);
@@ -1221,14 +1234,19 @@ const Members = struct {
 
 fn buildBlocks(A: std.mem.Allocator, f: *const ir.Func) ![]Block {
     var entry_target = false;
+    var more: usize = 0;
     for (f.blocks.items) |b| switch (b.ops.items[b.ops.items.len - 1]) {
         .br => |target| entry_target = entry_target or target == 0,
         .cbr => |c| entry_target = entry_target or c.then == 0 or c.@"else" == 0,
+        .brtable => |x| {
+            entry_target = entry_target or std.mem.indexOfScalar(u32, x.targets, 0) != null;
+            more += x.targets.len;
+        },
         else => {},
     };
     const pre: usize = @intFromBool(entry_target);
     const blocks = try A.alloc(Block, f.blocks.items.len + pre);
-    const edges = try A.alloc(u32, 2 * blocks.len);
+    const edges = try A.alloc(u32, 2 * blocks.len + more);
     var si: usize = 0;
     if (pre != 0) {
         edges[0] = 1;
@@ -1247,6 +1265,10 @@ fn buildBlocks(A: std.mem.Allocator, f: *const ir.Func) ![]Block {
                 edges[si] = @intCast(c.then + pre);
                 edges[si + 1] = @intCast(c.@"else" + pre);
                 si += 2;
+            },
+            .brtable => |x| {
+                for (edges[si..][0..x.targets.len], x.targets) |*e, tg| e.* = @intCast(tg + pre);
+                si += x.targets.len;
             },
             else => {},
         }
@@ -1815,6 +1837,32 @@ fn Emitter(comptime Asm: type) type {
                 .cbz => |z| if (z.nz) try e.a.cbnz(xr(z.r), l) else try e.a.cbz(xr(z.r), l),
             }
         }
+        /// The table follows the jump: the distance of each target from the start of the table.
+        fn brtable(e: *const Self, cs: *const Consts, x: anytype) !void {
+            const last: u32 = @intCast(x.targets.len - 1);
+            if (last == 0) return e.jump(x.targets[0]);
+            if (cs.get(x.index)) |k| return e.jump(x.targets[@min(@as(u32, @truncate(@as(u64, @bitCast(k)))), last)]);
+            if (comptime !@hasField(Asm, "buf")) return error.UnsupportedType;
+            const r = try e.get(x.index, s0, false);
+            if (last <= 0xFFF) {
+                try e.w(enc.w32(enc.cmpImm(false, r, @intCast(last), 0)));
+            } else {
+                try e.movImm(s1, last);
+                try e.w(enc.w32(enc.cmpReg(r, s1)));
+            }
+            try e.condBr(.{ .cond = enc.hs }, x.targets[last]);
+            try e.w(enc.adrWords(s1, 4));
+            try e.w(enc.ldrswIndex(s0, s1, r));
+            try e.w(enc.rrr(enc.add_r, s0, s0, s1));
+            try e.w(enc.br(s0));
+            const buf = e.a.buf;
+            const base = buf.offset();
+            for (x.targets[0..last]) |tg| {
+                const at = buf.offset();
+                try e.w(0);
+                try buf.addFixup(.{ .at = at, .base = base, .label = e.labels[tg].id, .kind = .rel32 });
+            }
+        }
         /// Two-way branch to `then`/`els` after the condition `br` was set up.
         fn branch2(e: *const Self, br: Br, then: usize, els: usize) !void {
             const next = e.cur + 1;
@@ -2019,6 +2067,8 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
             } else out_args = @max(out_args, @as(u32, @intCast(x.args.len -| CC.args.len)));
         } else if (o.* == .ret2) {
             total +|= typed_call_words;
+        } else if (o.* == .brtable) {
+            total +|= std.math.lossyCast(u32, o.brtable.targets.len);
         };
     }
     pre[nb] = total;
@@ -2074,7 +2124,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                 }
                 const d = switch (o.*) {
                     inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract, .slot, .addr, .landingpad, .int, .un, .cmp, .sel, .loadx, .vconst, .vun, .vbin, .vshuf, .vsel => |x| x.dst,
-                    .store, .storex, .br, .cbr, .bra, .cbra, .ret, .ret2 => continue,
+                    .store, .storex, .br, .cbr, .bra, .cbra, .brtable, .ret, .ret2 => continue,
                 };
                 if (an.cs.gen[d] != global) continue;
                 ndefs[d] += 1;
@@ -2585,6 +2635,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                     if (an.needs[x.dst]) try e.put(x.dst, 0);
                 },
                 .br => |tg| try e.jump(tg),
+                .brtable => |x| try e.brtable(cs, x),
                 .int => |x| {
                     if (an.needs[x.dst]) try e.int(cs, x);
                     const p = intPlan(cs, x);
@@ -3428,6 +3479,15 @@ test "a64 compiler: differential vs interpreter on random programs" {
         try t.expectEqual(want, try run(&f, .{}, &args));
         try t.expectEqual(want, try run(&f, .{ .allocatable = bit(.x9) | bit(.x19) }, &args));
     }
+}
+
+test "compiler: jump table encodings match LLVM (any host)" {
+    // clang -target aarch64-linux-gnu: adr x17, . + 16; ldrsw x16, [x17, w5, uxtw #2]; add x16, x16, x17; br x16; cmp w5, #7; cmp w5, w17
+    const want = [_]u32{ 0x10000091, 0xb8a55a30, 0x8b110210, 0xd61f0200, 0x71001cbf, 0x6b1100bf };
+    try std.testing.expectEqualSlices(u32, &want, &.{
+        enc.adrWords(17, 4),                 enc.ldrswIndex(16, 17, 5),  enc.rrr(enc.add_r, 16, 16, 17), enc.br(16),
+        enc.w32(enc.cmpImm(false, 5, 7, 0)), enc.w32(enc.cmpReg(5, 17)),
+    });
 }
 
 test "compiler: FP encodings match LLVM (any host)" {

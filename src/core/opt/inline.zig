@@ -349,7 +349,8 @@ fn cloneOp(a: std.mem.Allocator, op: ir.Op, m: []const ir.VReg, base: u32) std.m
             x.then_args = try mapped(a, x.then_args, m);
             x.else_args = try mapped(a, x.else_args, m);
         },
-        .ret, .ret2 => unreachable,
+        // `analyze` refuses object-code ops.
+        .brtable, .ret, .ret2 => unreachable,
     }
     switch (o) {
         inline .@"const", .copy, .arith, .load, .call, .fconst, .typed, .fcmp, .cvt, .splat, .extract, .int, .un, .cmp, .sel, .loadx, .vconst, .vun, .vbin, .vshuf, .vsel => |*x| x.dst = m[x.dst],
@@ -720,6 +721,48 @@ test "inline: arity mismatches and unknown targets stay calls" {
     var c = try opt.Ctx.init(t.allocator, &got, &o, &stats);
     defer c.deinit();
     try t.expect(!try run(&c));
+}
+
+test "inline: callees with ops the passes do not know stay calls" {
+    // Inlined, `optimize` would run its passes on them: these compare 32 bits, load one byte and jump through a table.
+    const callees = [_][]const u8{
+        "func c 1\ne:\n  v1 = const 4294967298\n  cbr32 lt v0 v1 a b\na:\n  ret v0\nb:\n  ret v1\n",
+        "func c 1\ne:\n  v1 = const {d}\n  store v1 0 v0\n  v2 = load.u8 v1 0\n  v0 = add v0 v2\n  ret v0\n",
+        "func c 1\ne:\n  brtable v0 a b a\na:\n  ret v0\nb:\n  v0 = add v0 v0\n  ret v0\n",
+        "func c 1\ne:\n  v0 = sext8 v0\n  ret v0\n",
+    };
+    defer Bound.reset();
+    inline for (callees, 0..) |src, i| {
+        var callee = if (i == 1) try parseFmt(src, .{@intFromPtr(&mem)}) else try ir.parse(t.allocator, src);
+        defer callee.deinit();
+        try t.expect(callee.needsObject());
+        Bound.funcs[0] = &callee;
+        var caller = try parseFmt(
+            \\func f 1
+            \\e:
+            \\  v1 = const 0
+            \\  v2 = const 0
+            \\  v3 = const 1
+            \\  v5 = const 4294967295
+            \\  br h
+            \\h:
+            \\  cbr lt v2 v0 body done
+            \\body:
+            \\  v4 = mul v2 v5
+            \\  v4 = call {d} v4
+            \\  v1 = add v1 v4
+            \\  v2 = add v2 v3
+            \\  br h
+            \\done:
+            \\  ret v1
+        , .{Bound.addr(0)});
+        defer caller.deinit();
+        var got = try profile.clone(t.allocator, &caller);
+        defer got.deinit();
+        const stats = try opt.optimize(t.allocator, &got, .{ .resolver = .{ .lookup = Bound.lookup }, .verify_each = true });
+        try expectSame(&caller, &got, &.{5});
+        try t.expectEqual(@as(u32, 0), stats.inlined_calls);
+    }
 }
 
 test "inline: callee size, caller budget and hottest-first order" {

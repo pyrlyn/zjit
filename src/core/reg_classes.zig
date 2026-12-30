@@ -97,6 +97,7 @@ fn buildInput(comptime compact: bool, A: std.mem.Allocator, f: *const ir.Func, t
     for (f.blocks.items) |blk| switch (blk.ops.items[blk.ops.items.len - 1]) {
         .br => |tg| entry_is_target = entry_is_target or tg == 0,
         .cbr => |c| entry_is_target = entry_is_target or c.then == 0 or c.@"else" == 0,
+        .brtable => |x| entry_is_target = entry_is_target or std.mem.indexOfScalar(u32, x.targets, 0) != null,
         else => {},
     };
     const pre: usize = @intFromBool(entry_is_target);
@@ -111,6 +112,7 @@ fn buildInput(comptime compact: bool, A: std.mem.Allocator, f: *const ir.Func, t
         nsucc += switch (blk.ops.items[blk.ops.items.len - 1]) {
             .br => 1,
             .cbr => 2,
+            .brtable => |x| x.targets.len,
             else => 0,
         };
     }
@@ -153,6 +155,7 @@ fn buildInput(comptime compact: bool, A: std.mem.Allocator, f: *const ir.Func, t
             var def2: ?ir.VReg = null;
             switch (o.*) {
                 .br => {},
+                .brtable => |x| p.add(x.index),
                 .ret => |v| p.add(v),
                 .ret2 => |x| {
                     p.add(x.a);
@@ -231,6 +234,10 @@ fn buildInput(comptime compact: bool, A: std.mem.Allocator, f: *const ir.Func, t
                 succ_buf[si + 1] = @intCast(c.@"else" + pre);
                 si += 2;
             },
+            .brtable => |x| {
+                for (succ_buf[si..][0..x.targets.len], x.targets) |*s, tg| s.* = @intCast(tg + pre);
+                si += x.targets.len;
+            },
             else => {},
         }
         blocks[bi + pre] = .{ .insts = insts, .succs = succ_buf[s0..si] };
@@ -281,15 +288,20 @@ fn Source(comptime class: ?Class, comptime typed: bool) type {
 
         fn init(gpa: std.mem.Allocator, f: *const ir.Func, types: ?[]const ir.Type) !@This() {
             var entry_target = false;
+            var more: usize = 0;
             for (f.blocks.items) |b| switch (b.ops.items[b.ops.items.len - 1]) {
                 .br => |target| entry_target = entry_target or target == 0,
                 .cbr => |c| entry_target = entry_target or c.then == 0 or c.@"else" == 0,
+                .brtable => |x| {
+                    entry_target = entry_target or std.mem.indexOfScalar(u32, x.targets, 0) != null;
+                    more += x.targets.len;
+                },
                 else => {},
             };
             const pre: usize = @intFromBool(entry_target);
             const blocks = try gpa.alloc(Block, f.blocks.items.len + pre);
             errdefer gpa.free(blocks);
-            const edges = try gpa.alloc(u32, 2 * blocks.len);
+            const edges = try gpa.alloc(u32, 2 * blocks.len + more);
             errdefer gpa.free(edges);
             var si: usize = 0;
             if (pre != 0) {
@@ -308,6 +320,10 @@ fn Source(comptime class: ?Class, comptime typed: bool) type {
                         edges[si] = @intCast(c.then + pre);
                         edges[si + 1] = @intCast(c.@"else" + pre);
                         si += 2;
+                    },
+                    .brtable => |x| {
+                        for (edges[si..][0..x.targets.len], x.targets) |*e, tg| e.* = @intCast(tg + pre);
+                        si += x.targets.len;
                     },
                     else => {},
                 }
