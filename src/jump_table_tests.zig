@@ -64,6 +64,87 @@ test "jump tables: every index, in a register, computed and constant" {
     }
 }
 
+test "jump tables: the index is one of several constants" {
+    if (!wide.native) return error.SkipZigTest;
+    // Only the jump reads v3, which is known in each block that sets it and not where they meet.
+    try wide.checkSrc(
+        \\func f 3
+        \\b0:
+        \\  v3 = const 0
+        \\  cbr lt v1 v2 less more
+        \\less:
+        \\  v3 = const 2
+        \\  br next
+        \\more:
+        \\  cbr eq v1 v2 next far
+        \\far:
+        \\  v3 = const 9
+        \\  br next
+        \\next:
+        \\  brtable v3 one two three four
+        \\one:
+        \\  ret v1
+        \\two:
+        \\  ret v0
+        \\three:
+        \\  ret v2
+        \\four:
+        \\  v4 = sub v1 v2
+        \\  ret v4
+    , &.{ .{ 5, 5 }, .{ 5, 6 }, .{ 8, 6 }, .{ -1, 1 } }, &.{0});
+}
+
+test "jump tables: a value that only one target reads lives across the jump" {
+    if (!wide.native) return error.SkipZigTest;
+    const src =
+        \\func f 3
+        \\b0:
+        \\  v3 = mul v1 v1
+        \\  v4 = add v3 v1
+        \\  v5 = xor v4 v3
+        \\  v6 = sub v5 v4
+        \\  brtable v2 a b c d
+        \\a:
+        \\  ret v3
+        \\b:
+        \\  ret v4
+        \\c:
+        \\  ret v5
+        \\d:
+        \\  ret v6
+    ;
+    for (0..5) |i| try wide.checkSrc(src, &.{ .{ 7, @intCast(i) }, .{ -13, @intCast(i) } }, &.{0});
+}
+
+test "jump tables: a landing pad must not read what a target of its table reads" {
+    // The value is read behind one of the targets only.
+    for ([_][]const u8{ "a b c", "b a c", "b c a" }) |targets| {
+        const src = try std.fmt.allocPrint(t.allocator,
+            \\func f 1
+            \\personality @pers
+            \\e:
+            \\  v1 = call @g v0 unwind pad
+            \\  ret v1
+            \\pad:
+            \\  v2 = landingpad
+            \\  brtable v2 {s}
+            \\a:
+            \\  ret v0
+            \\b:
+            \\  ret v2
+            \\c:
+            \\  ret v2
+        , .{targets});
+        defer t.allocator.free(src);
+        var f = try ir.parse(t.allocator, src);
+        defer f.deinit();
+        try f.verify();
+        try t.expectError(error.PadLiveIn, f.checkPads(t.allocator));
+        for (f.blocks.items[2].ops.items) |*op| op.ret = 2;
+        try f.checkPads(t.allocator);
+    }
+}
+
 test "jump tables: more targets than a compare holds, targets out of reach of a short branch" {
     if (!wide.native) return error.SkipZigTest;
     var s: Text = .{};

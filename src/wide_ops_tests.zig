@@ -21,6 +21,7 @@ pub const all: []const C.Options = if (x64) &.{
     .{ .allocatable = x64Bit(.rcx) | x64Bit(.rdx), .fp_allocatable = 0b11 },
     .{ .allocatable = x64Bit(.rax) | x64Bit(.rsi) | x64Bit(.r12), .split = false, .split_at_calls = false },
     .{ .algo = .graph },
+    .{ .allocatable = x64Bit(.rcx) | x64Bit(.rdi) | x64Bit(.rbx), .algo = .graph },
     .{ .shorten_branches = false, .bit_counts = false },
 } else if (native) &.{
     .{},
