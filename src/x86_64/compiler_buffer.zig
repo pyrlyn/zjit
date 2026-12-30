@@ -35,9 +35,61 @@ pub const Buffer = struct {
     start: usize,
     /// Offset of the last instruction that is not a branch.
     last: u32 = 0,
+    zero: Zero = .{},
+
+    /// What the flags say about registers: they are as after a `test` of any register in `regs`, as far as ZF and SF
+    /// go, or also CF and OF.
+    const Zero = struct { regs: u16 = 0, wide: bool = false, all: bool = false };
 
     pub fn init(gpa: std.mem.Allocator, cb: *core.CodeBuffer) Buffer {
         return .{ .gpa = gpa, .cb = cb, .fix0 = cb.fixups.items.len, .rel0 = cb.relocs.items.len, .site0 = cb.sites.items.len, .start = cb.len };
+    }
+    /// The condition that now holds iff `cond` held after a `test` of `r` with itself, in 64 bits or 32.
+    pub fn tested(b: *const Buffer, r: x.Gp, wide: bool, cond: x.Cond) ?x.Cond {
+        const z = b.zero;
+        if (b.dead or z.regs & regBit(r) == 0 or (z.wide and !wide)) return null;
+        return switch (cond) {
+            // A 32-bit result is zero-extended: it is 0 in both widths or in neither.
+            .e, .be => .e,
+            .ne, .a => .ne,
+            .l => if (z.wide == wide) .s else null,
+            .ge => if (z.wide == wide) .ns else null,
+            .le, .g => if (z.wide == wide and z.all) cond else null,
+            else => null,
+        };
+    }
+    fn regBit(r: x.Gp) u16 {
+        return @as(u16, 1) << @backingInt(r);
+    }
+    /// The effect of an instruction on `zero`.
+    inline fn track(b: *Buffer, comptime tag: std.meta.Tag(bld.Instr), args: @FieldType(bld.Instr, @tagName(tag))) void {
+        switch (tag) {
+            .aluRR, .aluRM, .aluRI, .alu32RR, .alu32RM, .alu32RI => b.zero = switch (args[0]) {
+                .add, .sub => .{ .regs = regBit(args[1]), .wide = comptime tagWide(tag) },
+                .@"and", .@"or", .xor => .{ .regs = regBit(args[1]), .wide = comptime tagWide(tag), .all = true },
+                else => .{},
+            },
+            // A count of 0 leaves the flags alone.
+            .shiftRI => b.zero = if (args[2] & 63 != 0) .{ .regs = regBit(args[1]), .wide = true } else .{},
+            .shiftI => b.zero = if ((args[0] == .shl or args[0] == .shr or args[0] == .sar) and args[3] & @as(u8, if (args[1]) 63 else 31) != 0)
+                .{ .regs = regBit(args[2]), .wide = args[1] }
+            else
+                .{},
+            .movRR => if (b.zero.regs & regBit(args[1]) != 0) {
+                b.zero.regs |= regBit(args[0]);
+            } else {
+                b.zero.regs &= ~regBit(args[0]);
+            },
+            // These write one register and no flags.
+            .movRM, .lea, .lea32, .movRI, .movabs, .mov32RI, .movqRX, .movdRX => b.zero.regs &= ~regBit(args[0]),
+            .loadN, .ext, .rorx, .cvtToInt => b.zero.regs &= ~regBit(args[1]),
+            .shiftX => b.zero.regs &= ~regBit(args[2]),
+            .movMR, .movMI, .storeN, .sseRM, .sseMR, .movqXR, .movdXR, .cvtFromInt => {},
+            else => b.zero = .{},
+        }
+    }
+    fn tagWide(comptime tag: std.meta.Tag(bld.Instr)) bool {
+        return tag == .aluRR or tag == .aluRM or tag == .aluRI;
     }
     pub fn deinit(b: *Buffer) void {
         b.cb.size_hint = 0;
@@ -85,6 +137,7 @@ pub const Buffer = struct {
         try b.events.append(b.gpa, .{ .compact = b.cb.offset(), .kind = .label, .label = l.id });
         b.labels.items[l.id].bound = true;
         b.dead = false;
+        b.zero = .{};
         b.nodes += 1;
     }
     pub inline fn emit(b: *Buffer, comptime tag: std.meta.Tag(bld.Instr), args: @FieldType(bld.Instr, @tagName(tag))) !void {
@@ -122,6 +175,7 @@ pub const Buffer = struct {
                     try @call(.always_inline, @field(A, @tagName(tag)), .{a} ++ args);
                 }
                 if (tag == .ret or tag == .jmpR) b.dead = true;
+                b.track(tag, args);
             },
         }
         b.nodes += 1;
@@ -283,4 +337,51 @@ test "compiler buffer: allocation failures release scratch storage" {
         }
     };
     try std.testing.checkAllAllocationFailures(std.testing.allocator, Case.run, .{});
+}
+
+test "compiler buffer: what the flags say about a register" {
+    const gpa = std.testing.allocator;
+    var cb: core.CodeBuffer = .init(gpa);
+    defer cb.deinit();
+    var b: Buffer = .init(gpa, &cb);
+    defer b.deinit();
+    const eq = std.testing.expectEqual;
+    const none: ?x.Cond = null;
+    // A sum: ZF and SF, not the overflow that `le` and `gt` look at.
+    try b.emit(.aluRR, .{ .add, .rax, .rcx });
+    try eq(@as(?x.Cond, .e), b.tested(.rax, true, .be));
+    try eq(@as(?x.Cond, .s), b.tested(.rax, true, .l));
+    try eq(none, b.tested(.rax, true, .le));
+    try eq(none, b.tested(.rax, false, .e));
+    try eq(none, b.tested(.rcx, true, .e));
+    // The sign of 32 bits is not the sign of the register.
+    try b.emit(.alu32RR, .{ .@"and", .rax, .rcx });
+    try eq(@as(?x.Cond, .ne), b.tested(.rax, true, .a));
+    try eq(@as(?x.Cond, .le), b.tested(.rax, false, .le));
+    for ([_]x.Cond{ .l, .ge, .le, .g }) |c| try eq(none, b.tested(.rax, true, c));
+    // A copy is as good, until something else is written there. The flags stay.
+    try b.emit(.movRR, .{ .rdx, .rax });
+    try b.emit(.shiftX, .{ .shl, true, .rax, .rcx, .rcx });
+    try eq(none, b.tested(.rax, false, .e));
+    try eq(@as(?x.Cond, .g), b.tested(.rdx, false, .g));
+    try b.emit(.rorx, .{ true, .rdx, .rcx, 7 });
+    try eq(none, b.tested(.rdx, false, .g));
+    // A shift by 0 sets no flags, one by the width neither, and a rotate only CF and OF.
+    const Shift = struct { bld.ShiftRot, bool, u8, bool };
+    for ([_]Shift{ .{ .shr, true, 1, true }, .{ .shr, true, 32, true }, .{ .shr, true, 64, false }, .{ .sar, false, 31, true }, .{ .shl, false, 32, false }, .{ .rol, true, 3, false } }) |o| {
+        try b.emit(.aluRR, .{ .xor, .rax, .rcx });
+        try b.emit(.shiftI, .{ o[0], o[1], .rdx, o[2] });
+        try eq(if (o[3]) @as(?x.Cond, .s) else none, b.tested(.rdx, o[1], .l));
+        try eq(none, b.tested(.rax, true, .l));
+    }
+    try b.emit(.shiftRI, .{ .shl, .rdx, 0 });
+    try eq(none, b.tested(.rdx, true, .e));
+    // A compare speaks of no register.
+    try b.emit(.aluRR, .{ .xor, .rax, .rcx });
+    try b.emit(.aluRI, .{ .cmp, .rcx, 5 });
+    try eq(none, b.tested(.rax, true, .e));
+    // Other code reaches a label.
+    try b.emit(.aluRR, .{ .xor, .rax, .rcx });
+    try b.bind(try b.newLabel());
+    try eq(none, b.tested(.rax, true, .e));
 }

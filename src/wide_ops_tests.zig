@@ -22,7 +22,7 @@ pub const all: []const C.Options = if (x64) &.{
     .{ .allocatable = x64Bit(.rax) | x64Bit(.rsi) | x64Bit(.r12), .split = false, .split_at_calls = false },
     .{ .algo = .graph },
     .{ .allocatable = x64Bit(.rcx) | x64Bit(.rdi) | x64Bit(.rbx), .algo = .graph },
-    .{ .shorten_branches = false, .bit_counts = false },
+    .{ .shorten_branches = false, .bit_counts = false, .bmi2 = false },
 } else if (native) &.{
     .{},
     .{ .allocatable = 1 << 19, .fp_allocatable = 1 },
@@ -297,6 +297,8 @@ test "wide ops: indexed loads and stores of every width, constant index, base an
 const Fuzz = struct {
     rng: std.Random,
     s: *Text,
+    /// The next vreg that one op defines and the next one reads.
+    fresh: u32 = 100,
 
     fn int(z: *Fuzz) u32 {
         return z.rng.intRangeAtMost(u32, 1, 14);
@@ -323,7 +325,7 @@ const Fuzz = struct {
         const fa = if (wide) z.f64v() else z.f32v();
         const fb = if (wide) z.f64v() else z.f32v();
         const fd = if (wide) z.f64v() else z.f32v();
-        switch (z.rng.uintLessThan(u32, 24)) {
+        switch (z.rng.uintLessThan(u32, 28)) {
             0, 1 => try s.line("  v{d} = const {d}", .{ d, z.imm() }),
             2...6 => {
                 const o = z.rng.enumValue(ir.IntOp);
@@ -359,6 +361,34 @@ const Fuzz = struct {
             20 => try s.line("  v30 = const 127\n  v30 = and v{d} v30\n  storex.{s} v0 v30 {d} v{d}", .{ a, ty, z.rng.uintLessThan(u32, 100), fa }),
             21 => try s.line("  v{d} = {s}.{s} v{d} v{d}", .{ fd, ([_][]const u8{ "add", "sub", "mul", "div" })[z.rng.uintLessThan(usize, 4)], ty, fa, fb }),
             22 => try s.line("  v{d} = call {d} v{d} v{d} v{d}", .{ d, @intFromPtr(&callee), a, b, z.int() }),
+            23, 24, 25 => {
+                // A load that only the op after it reads, at times with a constant in between.
+                const l = [_][]const u8{ "", ".u8", ".s8", ".u16", ".s16", ".u32", ".s32" };
+                const v = z.fresh;
+                z.fresh += 2;
+                const float = z.rng.uintLessThan(u32, 4) == 0;
+                const how = if (float) try std.fmt.allocPrint(t.allocator, ".{s}", .{ty}) else try t.allocator.dupe(u8, l[z.rng.uintLessThan(usize, l.len)]);
+                defer t.allocator.free(how);
+                if (z.rng.boolean()) {
+                    try s.line("  v30 = const 127\n  v30 = and v{d} v30\n  v{d} = loadx{s} v0 v30 {d}", .{ a, v, how, z.rng.uintLessThan(u32, 100) });
+                } else try s.line("  v{d} = load{s} v0 {d}", .{ v, how, z.rng.uintLessThan(u32, 200) });
+                if (float) {
+                    const p = if (z.rng.boolean()) [2]u32{ v, fb } else [2]u32{ fb, v };
+                    if (z.rng.boolean()) return s.line("  v{d} = fcmp.{s} {s} v{d} v{d}\n  v{d} = sel v{d} v{d} v{d}", .{ v + 1, ty, z.one(ir.FCond), p[0], p[1], d, v + 1, a, b });
+                    return s.line("  v{d} = {s}.{s} v{d} v{d}", .{ fd, ([_][]const u8{ "add", "sub", "mul", "div" })[z.rng.uintLessThan(usize, 4)], ty, p[0], p[1] });
+                }
+                const other = if (z.rng.boolean()) b else other: {
+                    try s.line("  v{d} = const {d}", .{ v + 1, z.imm() });
+                    break :other v + 1;
+                };
+                const p = if (z.rng.boolean()) [2]u32{ v, other } else [2]u32{ other, v };
+                if (z.rng.boolean()) return s.line("  v29 = cmp{s} {s} v{d} v{d}\n  v{d} = sel v29 v{d} v{d}", .{ if (wide) "" else "32", z.one(ir.CondCode), p[0], p[1], d, a, b });
+                try s.line("  v{d} = {s} v{d} v{d}", .{ d, ([_][]const u8{ "add", "sub", "mul", "and", "or", "xor", "add32", "sub32", "mul32" })[z.rng.uintLessThan(usize, 9)], p[0], p[1] });
+            },
+            26 => {
+                // Compares with 0 what an op has just computed.
+                try s.line("  v{d} = {s} v{d} v{d}\n  v31 = const 0\n  v29 = cmp{s} {s} v{d} v31\n  v{d} = sel v29 v{d} v{d}", .{ d, ([_][]const u8{ "add", "sub", "and", "or", "xor", "shl", "add32", "sub32", "shr32", "sar" })[z.rng.uintLessThan(usize, 10)], a, b, if (wide) "" else "32", z.one(ir.CondCode), d, z.int(), a, b });
+            },
             else => try s.line("  v{d} = {s} v{d} v{d}", .{ d, ([_][]const u8{ "add", "sub", "mul", "and", "or", "xor", "shl", "shr", "sar" })[z.rng.uintLessThan(usize, 9)], a, b }),
         }
     }
@@ -405,7 +435,7 @@ test "wide ops: random programs match the interpreter" {
     var prng = std.Random.DefaultPrng.init(0x71de);
     const rng = prng.random();
     var mem: [64]u64 = undefined;
-    for (0..400) |_| {
+    for (0..600) |_| {
         var z: Fuzz = .{ .rng = rng, .s = &s };
         try z.program();
         for (&mem) |*w| w.* = switch (rng.uintLessThan(u32, 3)) {

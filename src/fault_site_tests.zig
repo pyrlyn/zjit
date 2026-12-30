@@ -172,6 +172,47 @@ test "fault sites: every kind of access, alone" {
     };
 }
 
+test "fault sites: a load that the next op does" {
+    if (!native) return error.SkipZigTest;
+    const size: i64 = @intCast(std.heap.pageSize());
+    var src: std.ArrayList(u8) = .empty;
+    defer src.deinit(t.allocator);
+    try src.appendSlice(t.allocator, "func f 3\nb0:\n  v3 = const 5\n  v4 = load.f64 v0 0\n  v5 = const 0\n");
+    var site: u32 = 0;
+    const p = struct {
+        fn load(s: *std.ArrayList(u8), v: u32, ty: []const u8, n: *u32, page: i64) !void {
+            n.* += 1;
+            const indexed = n.* % 2 == 0;
+            try s.print(t.allocator, "  v{d} = load{s}{s} v1{s} {d} site {d}\n", .{ v, if (indexed) "x" else "", ty, if (indexed) " v2" else "", (n.* - 1) * page + 8 - @as(i64, if (indexed) 24 else 0), n.* });
+        }
+    };
+    var v: u32 = 10;
+    for ([_][2][]const u8{ .{ "add", "" }, .{ "sub", "" }, .{ "mul", "" }, .{ "and", ".u32" }, .{ "or", "" }, .{ "xor", "" }, .{ "add32", ".u32" }, .{ "sub32", ".s32" }, .{ "mul32", ".u32" } }) |c| {
+        try p.load(&src, v, c[1], &site, size);
+        try src.print(t.allocator, "  v{d} = {s} v2 v{d}\n  v5 = add v5 v{d}\n", .{ v + 1, c[0], v, v + 1 });
+        v += 2;
+    }
+    for ([_][]const u8{ "add", "sub", "mul", "div" }) |op| {
+        try p.load(&src, v, ".f64", &site, size);
+        try src.print(t.allocator, "  v4 = {s}.f64 v4 v{d}\n", .{ op, v });
+        v += 1;
+    }
+    try p.load(&src, v, ".f64", &site, size);
+    try src.print(t.allocator, "  v{d} = fcmp.f64 gt v4 v{d}\n  v5 = sel v{d} v5 v3\n", .{ v + 1, v, v + 1 });
+    v += 2;
+    // Compares with a constant in memory and with a register.
+    for ([_][]const u8{ "", ".u8", ".s8", ".u16", ".s16", ".u32", ".s32" }, 0..) |ty, i| {
+        try p.load(&src, v, ty, &site, size);
+        try src.print(t.allocator, "  v{d} = cmp gt v{d} v3\n  v5 = add v5 v{d}\n", .{ v + 1, v, v + 1 });
+        v += 2;
+        try p.load(&src, v, if (i % 2 == 0) "" else ".u32", &site, size);
+        try src.print(t.allocator, "  cbr{s} lt v2 v{d} s{d} b{d}\ns{d}:\n  v5 = add v5 v3\n  br b{d}\nb{d}:\n", .{ if (i % 2 == 0) "" else "32", v, i, i + 1, i, i + 1, i + 1 });
+        v += 1;
+    }
+    try src.appendSlice(t.allocator, "  store.f64 v0 0 v4\n  ret v5\n");
+    try t.expectEqual(@as(usize, site), try check(src.items, site));
+}
+
 test "fault sites: random programs with spills and branches, a dead load, two stores of one value" {
     if (!native) return error.SkipZigTest;
     const size: i64 = @intCast(std.heap.pageSize());

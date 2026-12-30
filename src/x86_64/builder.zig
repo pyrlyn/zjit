@@ -136,6 +136,11 @@ pub fn gated(op: BitCount) bool {
     };
 }
 
+/// Whether this build may emit `rorx` and `shiftX`.
+pub fn gatedBmi2() bool {
+    return (x.build_gate orelse return true).contains(.BMI2);
+}
+
 fn mapGp(e: anyerror) Error {
     return switch (e) {
         error.NoMatchingForm => error.InvalidOperand,
@@ -259,6 +264,12 @@ pub const Instr = union(enum) {
     shiftCl: struct { ShiftRot, bool, Gp } align(1),
     /// `div/idiv r32/r64` (the flag: 64-bit).
     divR: struct { Div, bool, Gp } align(1),
+    /// `rorx r, r, imm8` (the flag: 64-bit) and `shlx/shrx/sarx r, r, count` (BMI2): the flags stay. Only for
+    /// callers that checked the CPU; a build gated without BMI2 rejects them with `error.InvalidOperand`.
+    rorx: struct { bool, Gp, Gp, u8 } align(1),
+    shiftX: struct { Shift, bool, Gp, Gp, Gp } align(1),
+    /// `cmp m8/m16/m32/m64, imm`, with the immediate sign-extended from at most 32 bits.
+    cmpMI: struct { u8, Mem, i32 } align(1),
     /// `cdq` (sign-extend eax into edx:eax).
     cdq,
     /// Register extension: `loadN` with a register source.
@@ -281,7 +292,7 @@ pub const Instr = union(enum) {
     tableEntry: struct { Label, u32, bool } align(1),
 
     pub const comment_prefix: []const u8 = ";";
-    pub const special: []const []const u8 = &.{ "aluRR", "aluRM", "aluMR", "aluRI", "shiftRCl", "idivR", "cqo", "jcc", "jmp8", "jmp32", "jcc8", "jcc32", "sseRR", "sseRM", "sseMR", "movqXR", "movqRX", "cvtFromInt", "cvtToInt", "setcc", "movzxB", "sseRMop", "sseRRI", "sseRMI", "movdXR", "movdRX", "movsxd", "shiftRI", "neg", "zero32", "pmulld", "callSym", "tlvSym", "tlsGd", "movGot", "leaSym", "loadN", "storeN", "alu32RR", "alu32RM", "alu32RI", "test32RR", "imul32RR", "imul32RM", "imul32RRI", "lea32", "mov32RI", "shiftI", "shiftCl", "divR", "cdq", "ext", "cmov", "bitCount", "round", "vec", "vecM", "jmpTable", "tableEntry" };
+    pub const special: []const []const u8 = &.{ "aluRR", "aluRM", "aluMR", "aluRI", "shiftRCl", "idivR", "cqo", "jcc", "jmp8", "jmp32", "jcc8", "jcc32", "sseRR", "sseRM", "sseMR", "movqXR", "movqRX", "cvtFromInt", "cvtToInt", "setcc", "movzxB", "sseRMop", "sseRRI", "sseRMI", "movdXR", "movdRX", "movsxd", "shiftRI", "neg", "zero32", "pmulld", "callSym", "tlvSym", "tlsGd", "movGot", "leaSym", "loadN", "storeN", "alu32RR", "alu32RM", "alu32RI", "test32RR", "imul32RR", "imul32RM", "imul32RRI", "lea32", "mov32RI", "shiftI", "shiftCl", "divR", "rorx", "shiftX", "cmpMI", "cdq", "ext", "cmov", "bitCount", "round", "vec", "vecM", "jmpTable", "tableEntry" };
     pub fn emitSpecial(a: anytype, i: Instr, labels: []const core.Label) !void {
         switch (i) {
             inline else => |o, tag| try emitSpecialTyped(a, tag, o, labels),
@@ -421,6 +432,21 @@ pub const Instr = union(enum) {
                 else
                     a.inst(@field(gp.Mnemonic, @tagName(op)), .{gp.r32(o[2])})) catch |e| return mapGp(e),
             },
+            .rorx => if (comptime gatedBmi2()) {
+                if (o[0]) try a.vinst(.rorx, .{ gp.r64(o[1]), gp.r64(o[2]), o[3] }, .{}) else try a.vinst(.rorx, .{ gp.r32(o[1]), gp.r32(o[2]), o[3] }, .{});
+            } else return error.InvalidOperand,
+            .shiftX => if (comptime gatedBmi2()) switch (o[0]) {
+                inline else => |op| {
+                    const mn = @field(vec.Mnemonic, @tagName(op) ++ "x");
+                    if (o[1]) try a.vinst(mn, .{ gp.r64(o[2]), gp.r64(o[3]), gp.r64(o[4]) }, .{}) else try a.vinst(mn, .{ gp.r32(o[2]), gp.r32(o[3]), gp.r32(o[4]) }, .{});
+                },
+            } else return error.InvalidOperand,
+            .cmpMI => (switch (o[0]) {
+                1 => a.inst(.cmp, .{ gp.byte(o[1]), o[2] }),
+                2 => a.inst(.cmp, .{ gp.word(o[1]), o[2] }),
+                4 => a.inst(.cmp, .{ gp.dword(o[1]), o[2] }),
+                else => a.inst(.cmp, .{ gp.qword(o[1]), o[2] }),
+            }) catch |e| return mapGp(e),
             .cdq => a.inst(.cdq, .{}) catch |e| return mapGp(e),
             .ext => (switch (o[0]) {
                 .zx8 => a.inst(.movzx, .{ gp.r32(o[1]), gp.r8(o[2]) }),
@@ -658,6 +684,13 @@ fn formatInstImpl(gpa: std.mem.Allocator, out: *std.ArrayList(u8), i: Instr) !vo
         .shiftI => |o| try out.print(gpa, "{s} {s}{s}, {d}", .{ @tagName(o[0]), @tagName(o[2]), if (o[1]) "" else ".d", o[3] }),
         .shiftCl => |o| try out.print(gpa, "{s} {s}{s}, cl", .{ @tagName(o[0]), @tagName(o[2]), if (o[1]) "" else ".d" }),
         .divR => |o| try out.print(gpa, "{s} {s}{s}", .{ @tagName(o[0]), @tagName(o[2]), if (o[1]) "" else ".d" }),
+        .rorx => |o| try out.print(gpa, "rorx {s}{s}, {s}, {d}", .{ @tagName(o[1]), if (o[0]) "" else ".d", @tagName(o[2]), o[3] }),
+        .shiftX => |o| try out.print(gpa, "{s}x {s}{s}, {s}, {s}", .{ @tagName(o[0]), @tagName(o[2]), if (o[1]) "" else ".d", @tagName(o[3]), @tagName(o[4]) }),
+        .cmpMI => |o| {
+            try out.print(gpa, "cmp{d} ", .{8 * o[0]});
+            try fmtMem(gpa, out, o[1]);
+            try out.print(gpa, ", {d}", .{o[2]});
+        },
         .cdq => try out.appendSlice(gpa, "cdq"),
         .jmpTable => |o| try out.print(gpa, "lea {s}, [rip + table]; movsxd {s}, [{s} + {s}*4]; add {s}, {s}; jmp {s}", .{ @tagName(o[1]), @tagName(o[0]), @tagName(o[1]), @tagName(o[0]), @tagName(o[0]), @tagName(o[1]), @tagName(o[0]) }),
         .tableEntry => |o| try out.print(gpa, ".long L{d} - table", .{o[0].id}),
@@ -1210,8 +1243,45 @@ test "builder: vector SSE and extra GP nodes encode like LLVM" {
         try std.testing.expect(x.build_gate != null and !x.build_gate.?.contains(.SSE4_1));
         try std.testing.expectEqual(error.InvalidOperand, e);
     }
+    // The BMI2 forms, under the same rule.
+    var b3 = Builder.init(std.testing.allocator);
+    defer b3.deinit();
+    try b3.emit(.rorx, .{ true, .rax, .r9, 13 }); // c4 c3 fb f0 c1 0d
+    try b3.emit(.rorx, .{ false, .r8, .rsi, 25 }); // c4 63 7b f0 c6 19
+    try b3.emit(.shiftX, .{ .shl, true, .rax, .r8, .rdx }); // c4 c2 e9 f7 c0
+    try b3.emit(.shiftX, .{ .shr, false, .r10, .rcx, .rbx }); // c4 62 63 f7 d1
+    try b3.emit(.shiftX, .{ .sar, true, .rdi, .rbp, .r12 }); // c4 e2 9a f7 fd
+    var cb3 = CodeBuffer.init(std.testing.allocator);
+    defer cb3.deinit();
+    if (b3.serialize(x.AssemblerT(.{ .validate = true }).init(&cb3))) {
+        try std.testing.expectEqualSlices(u8, &.{
+            0xc4, 0xc3, 0xfb, 0xf0, 0xc1, 0x0d, 0xc4, 0x63, 0x7b, 0xf0, 0xc6, 0x19, 0xc4, 0xc2, 0xe9, 0xf7, 0xc0,
+            0xc4, 0x62, 0x63, 0xf7, 0xd1, 0xc4, 0xe2, 0x9a, 0xf7, 0xfd,
+        }, cb3.code());
+    } else |e| {
+        try std.testing.expect(!gatedBmi2());
+        try std.testing.expectEqual(error.InvalidOperand, e);
+    }
+    var b4 = Builder.init(std.testing.allocator);
+    defer b4.deinit();
+    try b4.emit(.cmpMI, .{ 1, x.ptr(.rdi, 0), -56 }); // 80 3f c8
+    try b4.emit(.cmpMI, .{ 2, x.ptr(.rax, 8), 100 }); // 66 83 78 08 64
+    try b4.emit(.cmpMI, .{ 4, x.ptr(.r12, 0), 0x12345 }); // 41 81 3c 24 45 23 01 00
+    try b4.emit(.cmpMI, .{ 8, x.ptr(.rbp, -32), -1 }); // 48 83 7d e0 ff
+    var cb4 = CodeBuffer.init(std.testing.allocator);
+    defer cb4.deinit();
+    try b4.serialize(x.AssemblerT(.{ .validate = true }).init(&cb4));
+    try std.testing.expectEqualSlices(u8, &.{
+        0x80, 0x3f, 0xc8, 0x66, 0x83, 0x78, 0x08, 0x64, 0x41, 0x81, 0x3c, 0x24, 0x45, 0x23, 0x01, 0x00, 0x48, 0x83, 0x7d, 0xe0, 0xff,
+    }, cb4.code());
     var txt: std.ArrayList(u8) = .empty;
     defer txt.deinit(std.testing.allocator);
+    for ([_]Instr{ .{ .rorx = .{ false, .r8, .rsi, 25 } }, .{ .shiftX = .{ .sar, true, .rdi, .rbp, .r12 } }, .{ .cmpMI = .{ 2, x.ptr(.rax, 8), 100 } } }, [_][]const u8{ "rorx r8.d, rsi, 25", "sarx rdi, rbp, r12", "cmp16 [rax+8], 100" }) |i, want| {
+        txt.clearRetainingCapacity();
+        try formatInstImpl(std.testing.allocator, &txt, i);
+        try std.testing.expectEqualStrings(want, txt.items);
+    }
+    txt.clearRetainingCapacity();
     try formatInstImpl(std.testing.allocator, &txt, .{ .sseRRI = .{ .pshufd, 1, 9, 0xF5 } });
     try std.testing.expectEqualStrings("pshufd xmm1, xmm9, 245", txt.items);
 }
