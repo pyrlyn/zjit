@@ -33,8 +33,9 @@ fn supportsOp(o: ir.Op) bool {
     return switch (o) {
         .@"const", .copy, .arith, .slot, .br, .bra, .cbra, .ret => true,
         .cbr => |x| !x.w32,
-        .load => |x| x.ty == .i64,
-        .store => |x| x.ty == .i64,
+        // An access that may fault stays native: LLVM does not say which instruction it is.
+        .load => |x| x.ty == .i64 and x.site == 0,
+        .store => |x| x.ty == .i64 and x.site == 0,
         // Indirect calls are emitted below but not accepted yet: no LLVM-path test covers them.
         .call => |x| x.sym == ir.no_sym and !x.indirect and x.ret_ty == .i64 and !x.sret and x.dst2 == ir.no_vreg and
             !x.tls and x.unwind == ir.no_block and x.arg_abi.len == 0,

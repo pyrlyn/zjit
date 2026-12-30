@@ -413,6 +413,13 @@ test "llvm-orc: frame slots and narrow loads/stores match the interpreter" {
     try expectMatchesInterpreter(&f, &cases);
 }
 
+test "llvm-orc: an access that may fault stays with the native compiler, which says where it is" {
+    if (!can_run) return error.SkipZigTest;
+    var f = try ir.parse(t.allocator, "func f 1\ne:\n  v1 = load v0 0 site 3\n  store v0 8 v1 site 4\n  ret v1\n");
+    defer f.deinit();
+    try t.expect(!pj.llvm_host.supports(&f));
+}
+
 test "llvm-orc: volatile accesses are neither merged nor dropped" {
     if (!can_run) return error.SkipZigTest;
     var f = try ir.parse(t.allocator,

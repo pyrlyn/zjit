@@ -29,11 +29,15 @@ pub const Buffer = struct {
     fix0: usize,
     /// First symbol relocation of this function (moved with its bytes like the fixups).
     rel0: usize,
+    /// First access of this function that may fault.
+    site0: usize,
     /// Offset of the first byte of this function.
     start: usize,
+    /// Offset of the last instruction that is not a branch.
+    last: u32 = 0,
 
     pub fn init(gpa: std.mem.Allocator, cb: *core.CodeBuffer) Buffer {
-        return .{ .gpa = gpa, .cb = cb, .fix0 = cb.fixups.items.len, .rel0 = cb.relocs.items.len, .start = cb.len };
+        return .{ .gpa = gpa, .cb = cb, .fix0 = cb.fixups.items.len, .rel0 = cb.relocs.items.len, .site0 = cb.sites.items.len, .start = cb.len };
     }
     pub fn deinit(b: *Buffer) void {
         b.cb.size_hint = 0;
@@ -104,6 +108,7 @@ pub const Buffer = struct {
                     break :blk false;
                 };
                 const a = A.init(b.cb);
+                b.last = b.cb.offset();
                 if (special) {
                     try bld.Instr.emitSpecialTyped(a, tag, args, &.{});
                 } else if (@TypeOf(args) == void) {
@@ -115,6 +120,10 @@ pub const Buffer = struct {
             },
         }
         b.nodes += 1;
+    }
+    /// The last instruction is the access `n`.
+    pub fn site(b: *Buffer, n: u32) !void {
+        if (!b.dead) try b.cb.sites.append(b.cb.gpa, .{ .at = b.last, .site = n });
     }
     pub fn add(b: *Buffer, in: bld.Instr) !void {
         // The compiler uses `add` only for operand-free instructions.
@@ -158,6 +167,7 @@ pub const Buffer = struct {
         var final = end;
         var fix = fix_end;
         var rel = b.cb.relocs.items.len;
+        var site_ = b.cb.sites.items.len;
         var i = b.events.items.len;
         while (i > 0) {
             i -= 1;
@@ -172,6 +182,9 @@ pub const Buffer = struct {
             }
             while (rel > b.rel0 and b.cb.relocs.items[rel - 1].at >= e.compact) : (rel -= 1) {
                 b.cb.relocs.items[rel - 1].at += @intCast(shift);
+            }
+            while (site_ > b.site0 and b.cb.sites.items[site_ - 1].at >= e.compact) : (site_ -= 1) {
+                b.cb.sites.items[site_ - 1].at += @intCast(shift);
             }
             compact = e.compact;
             b.cb.len = e.off;

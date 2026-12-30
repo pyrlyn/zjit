@@ -93,6 +93,8 @@
 //!   store.<i8|i16|i32> vA <disp> vB                narrow stores (the low bits of vB)
 //!   vD = load[.<type>] vA <disp> volatile          a volatile access (any load or store form): it
 //!   store[.<type>] vA <disp> vB volatile           happens once, in program order, as one access
+//!   <any load, store, loadx or storex> site <n>    an access that may fault, `n` > 0: like a volatile
+//!                                                  one, and `CodeBuffer.sites` says where it is
 const std = @import("std");
 pub const vec_ops = @import("vec_ops.zig");
 
@@ -337,8 +339,9 @@ pub const Op = union(enum) {
     arith: struct { op: Arith, dst: VReg, a: VReg, b: VReg },
     /// `volatile`: the access happens exactly once, in program order, as one access of its width (see
     /// `needsObject`).
-    load: struct { dst: VReg, base: VReg, disp: i32, ty: Type = .i64, width: Width = .w64, signed: bool = false, @"volatile": bool = false },
-    store: struct { base: VReg, disp: i32, src: VReg, ty: Type = .i64, width: Width = .w64, @"volatile": bool = false },
+    /// `site`: not 0 for an access that may fault. The caller finds its instruction in `CodeBuffer.sites`.
+    load: struct { dst: VReg, base: VReg, disp: i32, ty: Type = .i64, width: Width = .w64, signed: bool = false, @"volatile": bool = false, site: u32 = 0 },
+    store: struct { base: VReg, disp: i32, src: VReg, ty: Type = .i64, width: Width = .w64, @"volatile": bool = false, site: u32 = 0 },
     /// Float constant: `bits` holds the f32 (low 32 bits) or f64 bit pattern.
     fconst: struct { dst: VReg, ty: Type, bits: u64 },
     /// Typed arithmetic on f32/f64 or vector values (both operands and the result of `ty`).
@@ -412,8 +415,8 @@ pub const Op = union(enum) {
     /// `c != 0 ? a : b` (both of `ty`, which is scalar).
     sel: struct { ty: Type = .i64, dst: VReg, c: VReg, a: VReg, b: VReg },
     /// `load` / `store` at `base + index + disp` (64-bit address arithmetic).
-    loadx: struct { dst: VReg, base: VReg, index: VReg, disp: i32, ty: Type = .i64, width: Width = .w64, signed: bool = false },
-    storex: struct { base: VReg, index: VReg, disp: i32, src: VReg, ty: Type = .i64, width: Width = .w64 },
+    loadx: struct { dst: VReg, base: VReg, index: VReg, disp: i32, ty: Type = .i64, width: Width = .w64, signed: bool = false, site: u32 = 0 },
+    storex: struct { base: VReg, index: VReg, disp: i32, src: VReg, ty: Type = .i64, width: Width = .w64, site: u32 = 0 },
     br: u32,
     /// `w32` compares the low 32 bits.
     cbr: struct { cond: CondCode, a: VReg, b: VReg, then: u32, @"else": u32, w32: bool = false },
@@ -765,7 +768,7 @@ pub const Func = struct {
             .slot, .addr, .landingpad => return true,
             .call => |x| if (x.sym != no_sym or x.ret_ty != .i64 or x.extended() or x.unwind != no_block or x.arg_abi.len != 0) return true,
             // The passes merge, forward, hoist and delete memory accesses; a volatile one must stay as written.
-            inline .load, .store => |x| if (x.width != .w64 or x.@"volatile") return true,
+            inline .load, .store => |x| if (x.width != .w64 or x.@"volatile" or x.site != 0) return true,
             .ret2 => return true,
             // The passes do not know these.
             .int, .un, .cmp, .sel, .loadx, .storex, .vconst, .vun, .vbin, .vshuf, .vsel => return true,
@@ -1726,6 +1729,10 @@ pub const Func = struct {
                         for (x.else_args) |a| try out.print(gpa, ":v{d}", .{a});
                     },
                 }
+                switch (o) {
+                    inline .load, .store, .loadx, .storex => |x| if (x.site != 0) try out.print(gpa, " site {d}", .{x.site}),
+                    else => {},
+                }
                 try out.append(gpa, '\n');
             }
         }
@@ -2220,6 +2227,14 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             inline .load, .store => |*x| {
                 x.@"volatile" = true;
                 _ = it.next();
+            },
+            else => {},
+        };
+        if (it.peek()) |tok| if (std.mem.eql(u8, tok, "site")) switch (op) {
+            inline .load, .store, .loadx, .storex => |*x| {
+                _ = it.next();
+                x.site = try parseInt(u32, it.next());
+                if (x.site == 0) return error.Syntax;
             },
             else => {},
         };
