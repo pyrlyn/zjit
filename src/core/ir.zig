@@ -772,6 +772,11 @@ pub const Func = struct {
         if (f.ret_ty != .i64 or f.slots.items.len != 0 or f.symbols.items.len != 0) return true;
         if (f.ret2_ty != null or f.sret_param or f.personality != no_sym or f.param_abi.len != 0 or f.vector_abi or f.hasVectorShapes()) return true;
         for (f.param_types) |pt| if (pt != .i64) return true;
+        return f.hasObjectOps();
+    }
+    /// True if `f` has an op the optimizer passes do not know: they would drop what it says beyond the JIT subset
+    /// (the width of a load, for one).
+    pub fn hasObjectOps(f: *const Func) bool {
         for (f.blocks.items) |b| for (b.ops.items) |o| switch (o) {
             .slot, .addr, .landingpad => return true,
             .call => |x| if (x.sym != no_sym or x.ret_ty != .i64 or x.extended() or x.unwind != no_block or x.arg_abi.len != 0) return true,

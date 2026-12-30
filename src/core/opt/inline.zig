@@ -102,10 +102,10 @@ pub fn run(c: *opt.Ctx) opt.Error!bool {
 /// Callee facts for inlining, or null if `g` is not valid IR (such a callee is not inlined).
 fn analyze(gpa: std.mem.Allocator, g: *const ir.Func) std.mem.Allocator.Error!?Callee {
     g.verify() catch return null;
-    // A pair or an indirect result has no single value to copy at the call site, and the
-    // passes do not optimize object-code calls (`ir.Func.needsObject`).
+    // A pair or an indirect result has no single value to copy at the call site.
     if (g.ret2_ty != null or g.sret_param or g.personality != ir.no_sym) return null;
-    for (g.blocks.items) |b| for (b.ops.items) |o| if ((o == .call and (o.call.extended() or o.call.unwind != ir.no_block)) or o == .landingpad) return null;
+    // Inlined, they would be ops of a function the passes do optimize.
+    if (g.hasObjectOps()) return null;
     const types = g.typeCheck(gpa) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.TypeMismatch => return null,
@@ -724,16 +724,14 @@ test "inline: arity mismatches and unknown targets stay calls" {
 }
 
 test "inline: callees with ops the passes do not know stay calls" {
-    // Inlined, `optimize` would run its passes on them: these compare 32 bits, load one byte and jump through a table.
+    // Inlined, `optimize` would run its passes on them: the width of these accesses would be lost.
     const callees = [_][]const u8{
-        "func c 1\ne:\n  v1 = const 4294967298\n  cbr32 lt v0 v1 a b\na:\n  ret v0\nb:\n  ret v1\n",
         "func c 1\ne:\n  v1 = const {d}\n  store v1 0 v0\n  v2 = load.u8 v1 0\n  v0 = add v0 v2\n  ret v0\n",
-        "func c 1\ne:\n  brtable v0 a b a\na:\n  ret v0\nb:\n  v0 = add v0 v0\n  ret v0\n",
-        "func c 1\ne:\n  v0 = sext8 v0\n  ret v0\n",
+        "func c 1\ne:\n  v1 = const {d}\n  store v1 0 v0\n  store.i16 v1 0 v1\n  v2 = load v1 0\n  v0 = add v0 v2\n  ret v0\n",
     };
     defer Bound.reset();
-    inline for (callees, 0..) |src, i| {
-        var callee = if (i == 1) try parseFmt(src, .{@intFromPtr(&mem)}) else try ir.parse(t.allocator, src);
+    inline for (callees) |src| {
+        var callee = try parseFmt(src, .{@intFromPtr(&mem)});
         defer callee.deinit();
         try t.expect(callee.needsObject());
         Bound.funcs[0] = &callee;
@@ -1462,4 +1460,45 @@ test "rev: callee without a reachable ret, callee entry loops, calls in callee's
         _ = st;
         for ([_]i64{ -3, 0, 1, 7, 20, 100 }) |n| try expectSame(&want, &got, &.{n});
     };
+}
+
+test "inline: callees with machine ops and jump tables stay calls" {
+    // Inlined, `optimize` would run its passes on them: these compare 32 bits, sign-extend a byte and jump through a table.
+    const callees = [_][]const u8{
+        "func c 1\ne:\n  v1 = const 4294967298\n  cbr32 lt v0 v1 a b\na:\n  ret v0\nb:\n  ret v1\n",
+        "func c 1\ne:\n  brtable v0 a b a\na:\n  ret v0\nb:\n  v0 = add v0 v0\n  ret v0\n",
+        "func c 1\ne:\n  v0 = sext8 v0\n  ret v0\n",
+    };
+    defer Bound.reset();
+    inline for (callees) |src| {
+        var callee = try ir.parse(t.allocator, src);
+        defer callee.deinit();
+        try t.expect(callee.needsObject());
+        Bound.funcs[0] = &callee;
+        var caller = try parseFmt(
+            \\func f 1
+            \\e:
+            \\  v1 = const 0
+            \\  v2 = const 0
+            \\  v3 = const 1
+            \\  v5 = const 4294967295
+            \\  br h
+            \\h:
+            \\  cbr lt v2 v0 body done
+            \\body:
+            \\  v4 = mul v2 v5
+            \\  v4 = call {d} v4
+            \\  v1 = add v1 v4
+            \\  v2 = add v2 v3
+            \\  br h
+            \\done:
+            \\  ret v1
+        , .{Bound.addr(0)});
+        defer caller.deinit();
+        var got = try profile.clone(t.allocator, &caller);
+        defer got.deinit();
+        const stats = try opt.optimize(t.allocator, &got, .{ .resolver = .{ .lookup = Bound.lookup }, .verify_each = true });
+        try expectSame(&caller, &got, &.{5});
+        try t.expectEqual(@as(u32, 0), stats.inlined_calls);
+    }
 }
