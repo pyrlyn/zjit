@@ -49,6 +49,7 @@
 //!   vD = loadx[.<suffix>] vA vI <disp>    storex[.<suffix>] vA vI <disp> vB   (memory at vA+vI+disp,
 //!                                  suffixes as for load / store)
 //!   cbr32 <cond> vA vB <then> <else>      (compares the low 32 bits)
+//!   brtable vA <l0> <l1> ... <default>    (to label number vA, the low 32 bits unsigned; past the end to the last)
 //!
 //! Machine vector ops (same rule for `opt`): untyped 128-bit values on the v2i64 carrier; every op names
 //! the lanes it works on (i8, i16, i32, i64, f32, f64). `vec_ops.zig` lists and defines them:
@@ -424,13 +425,16 @@ pub const Op = union(enum) {
     bra: struct { target: u32, args: []const VReg },
     /// `cbr` with block arguments on each edge.
     cbra: struct { cond: CondCode, a: VReg, b: VReg, then: u32, @"else": u32, then_args: []const VReg, else_args: []const VReg },
+    /// Goes to `targets[min(index, targets.len - 1)]`, with the low 32 bits of `index` read as unsigned: the last
+    /// target is the default. No target has block parameters.
+    brtable: struct { index: VReg, targets: []const u32 },
     ret: VReg,
     /// Returns a pair (`Func.ret2_ty`): `a` and `b` in the result registers of their classes.
     ret2: struct { a: VReg, b: VReg },
 
     pub fn isTerminator(o: Op) bool {
         return switch (o) {
-            .br, .cbr, .bra, .cbra, .ret, .ret2 => true,
+            .br, .cbr, .bra, .cbra, .brtable, .ret, .ret2 => true,
             else => false,
         };
     }
@@ -444,7 +448,7 @@ pub const Op = union(enum) {
     pub fn numUses(o: Op) usize {
         return switch (o) {
             .@"const", .br, .fconst, .slot, .addr, .landingpad, .vconst => 0,
-            .copy, .load, .cvt, .splat, .extract, .ret, .un, .vun => 1,
+            .copy, .load, .cvt, .splat, .extract, .brtable, .ret, .un, .vun => 1,
             .arith, .typed, .fcmp, .store, .cbr, .ret2, .int, .cmp, .loadx, .vbin, .vshuf => 2,
             .sel, .storex, .vsel => 3,
             .call => |x| x.args.len,
@@ -468,6 +472,10 @@ pub const Op = union(enum) {
                 buf[1] = x.a;
                 buf[2] = x.b;
                 break :blk buf[0..3];
+            },
+            .brtable => |x| blk: {
+                buf[0] = x.index;
+                break :blk buf[0..1];
             },
             .loadx => |x| blk: {
                 buf[0] = x.base;
@@ -616,10 +624,10 @@ pub const shapes = blk: {
             }
         }
         const tag = @field(std.meta.Tag(Op), name_);
-        // `index` is a vreg only in the indexed memory ops.
+        // A slot's `index` is no vreg.
         if (tag == .slot) sh.nuses = 0;
         sh.plain = !sh.list and switch (tag) {
-            .br, .cbr, .bra, .cbra, .ret, .ret2 => false,
+            .br, .cbr, .bra, .cbra, .brtable, .ret, .ret2 => false,
             else => true,
         };
         if (sh.plain) {
@@ -637,7 +645,7 @@ pub const shapes = blk: {
             for (&sh.check, 0..) |*c, j| c.* = offs[if (j < k) j else 0];
         }
         sh.int = switch (tag) {
-            .fconst, .typed, .fcmp, .cvt, .splat, .extract, .int, .un, .cmp, .sel, .loadx, .storex, .vconst, .vun, .vbin, .vshuf, .vsel => false,
+            .fconst, .typed, .fcmp, .cvt, .splat, .extract, .int, .un, .cmp, .sel, .loadx, .storex, .vconst, .vun, .vbin, .vshuf, .vsel, .brtable => false,
             else => true,
         };
         sh.ty = switch (tag) {
@@ -764,6 +772,11 @@ pub const Func = struct {
         if (f.ret_ty != .i64 or f.slots.items.len != 0 or f.symbols.items.len != 0) return true;
         if (f.ret2_ty != null or f.sret_param or f.personality != no_sym or f.param_abi.len != 0 or f.vector_abi or f.hasVectorShapes()) return true;
         for (f.param_types) |pt| if (pt != .i64) return true;
+        return f.hasObjectOps();
+    }
+    /// True if `f` has an op the optimizer passes do not know: they would drop what it says beyond the JIT subset
+    /// (the width of a load, for one).
+    pub fn hasObjectOps(f: *const Func) bool {
         for (f.blocks.items) |b| for (b.ops.items) |o| switch (o) {
             .slot, .addr, .landingpad => return true,
             .call => |x| if (x.sym != no_sym or x.ret_ty != .i64 or x.extended() or x.unwind != no_block or x.arg_abi.len != 0) return true,
@@ -771,7 +784,7 @@ pub const Func = struct {
             inline .load, .store => |x| if (x.width != .w64 or x.@"volatile" or x.site != 0) return true,
             .ret2 => return true,
             // The passes do not know these.
-            .int, .un, .cmp, .sel, .loadx, .storex, .vconst, .vun, .vbin, .vshuf, .vsel => return true,
+            .int, .un, .cmp, .sel, .loadx, .storex, .vconst, .vun, .vbin, .vshuf, .vsel, .brtable => return true,
             .cbr => |x| if (x.w32) return true,
             else => {},
         };
@@ -824,7 +837,7 @@ pub const Func = struct {
                     continue;
                 }
                 switch (o.*) {
-                    inline .call, .br, .cbr, .bra, .cbra, .ret, .ret2 => |x, tag| try f.checkSpecial(tag, x, oi == ops.len - 1),
+                    inline .call, .br, .cbr, .bra, .cbra, .brtable, .ret, .ret2 => |x, tag| try f.checkSpecial(tag, x, oi == ops.len - 1),
                     else => unreachable,
                 }
             }
@@ -882,6 +895,14 @@ pub const Func = struct {
                     x.else_args.len != fb[x.@"else"].params.len) return error.ArgCountMismatch;
                 if (x.a >= n or x.b >= n or !all(x.then_args, n) or !all(x.else_args, n)) return error.BadVReg;
             },
+            .brtable => {
+                if (x.targets.len == 0) return error.ArgCountMismatch;
+                for (x.targets) |tg| {
+                    if (tg >= fb.len) return error.BadBlock;
+                    if (fb[tg].params.len != 0) return error.ArgCountMismatch;
+                }
+                if (x.index >= n) return error.BadVReg;
+            },
             .ret => {
                 if (x >= n) return error.BadVReg;
                 if (f.ret2_ty != null) return error.ArgCountMismatch;
@@ -936,6 +957,7 @@ pub const Func = struct {
             .br => |tg| if (isPad(fb[tg])) return error.BadPad,
             inline .cbr, .cbra => |x| if (isPad(fb[x.then]) or isPad(fb[x.@"else"])) return error.BadPad,
             .bra => |x| if (isPad(fb[x.target])) return error.BadPad,
+            .brtable => |x| for (x.targets) |tg| if (isPad(fb[tg])) return error.BadPad,
             else => {},
         };
     }
@@ -987,6 +1009,7 @@ pub const Func = struct {
                         unionLive(&cur, live, x.then, x.then_args);
                         unionLive(&cur, live, x.@"else", x.else_args);
                     },
+                    .brtable => |x| for (x.targets) |tg| unionLive(&cur, live, tg, &.{}),
                     else => {},
                 }
                 var oi = ops.len;
@@ -1361,6 +1384,10 @@ pub const Func = struct {
                         try C.is(ty, required, x.b, .i64);
                     }
                 },
+                .brtable => |x| {
+                    if (V) try f.checkSpecial(.brtable, x, oi == last);
+                    if (T) try C.is(ty, required, x.index, .i64);
+                },
                 .bra => |x| {
                     if (V) try f.checkSpecial(.bra, x, oi == last);
                     if (T and try flow.op(ty, f.blocks.items, o, &ch)) try work.append(gpa, .{ .b = @intCast(bi), .i = @intCast(oi) });
@@ -1589,6 +1616,7 @@ pub const Func = struct {
                     call.arg_abi = try g.alloc().dupe(ArgAbi, x.arg_abi);
                     try g.emit(blk, .{ .call = call });
                 },
+                .brtable => |x| try g.emit(blk, .{ .brtable = .{ .index = x.index, .targets = try g.alloc().dupe(u32, x.targets) } }),
                 else => try g.emit(blk, o),
             }
         }
@@ -1716,6 +1744,10 @@ pub const Func = struct {
                     .landingpad => |x| try out.print(gpa, "v{d} = landingpad{s}", .{ x.dst, if (x.catch_all) ".catch" else "" }),
                     .br => |tg| try out.print(gpa, "br {s}", .{f.blockName(tg)}),
                     .cbr => |x| try out.print(gpa, "cbr{s} {s} v{d} v{d} {s} {s}", .{ if (x.w32) "32" else "", @tagName(x.cond), x.a, x.b, f.blockName(x.then), f.blockName(x.@"else") }),
+                    .brtable => |x| {
+                        try out.print(gpa, "brtable v{d}", .{x.index});
+                        for (x.targets) |tg| try out.print(gpa, " {s}", .{f.blockName(tg)});
+                    },
                     .ret => |v| try out.print(gpa, "ret v{d}", .{v}),
                     .ret2 => |x| try out.print(gpa, "ret2 v{d} v{d}", .{ x.a, x.b }),
                     .bra => |x| {
@@ -2057,6 +2089,12 @@ pub fn parse(gpa: std.mem.Allocator, src: []const u8) ParseError!Func {
             if (ta.items.len == 0 and ea.items.len == 0) break :blk2 .{ .cbr = .{ .cond = c, .a = a, .b = b, .then = th, .@"else" = el, .w32 = w32 } };
             if (w32) return error.Syntax;
             break :blk2 .{ .cbra = .{ .cond = c, .a = a, .b = b, .then = th, .@"else" = el, .then_args = ta.items, .else_args = ea.items } };
+        } else if (std.mem.eql(u8, first, "brtable")) blk2: {
+            const index = try parseVReg(it.next());
+            var targets: std.ArrayList(u32) = .empty;
+            try targets.append(f.alloc(), try label(&names, it.next()));
+            while (it.next()) |tok| try targets.append(f.alloc(), try label(&names, tok));
+            break :blk2 .{ .brtable = .{ .index = index, .targets = targets.items } };
         } else if (std.mem.eql(u8, first, "ret"))
             .{ .ret = try parseVReg(it.next()) }
         else if (std.mem.eql(u8, first, "ret2")) blk2: {
@@ -2356,6 +2394,10 @@ pub fn interpretWithAllocator(gpa: std.mem.Allocator, f: *const Func, args: []co
                     const taken = cond(x.cond, toI(regs[x.a]), toI(regs[x.b]));
                     b = if (taken) x.then else x.@"else";
                     assignParams(regs, tmp, f.blocks.items[b].params, if (taken) x.then_args else x.else_args);
+                    break;
+                },
+                .brtable => |x| {
+                    b = x.targets[@min(@as(u32, @truncate(regs[x.index])), x.targets.len - 1)];
                     break;
                 },
                 .ret => |v| return toI(regs[v]),
@@ -2896,6 +2938,7 @@ test "ir: op shapes match the ops, table-driven verify equals the op walk" {
         .{ .cbr = .{ .cond = .eq, .a = 1, .b = 2, .then = 0, .@"else" = 0 } },
         .{ .bra = .{ .target = 0, .args = &args } },
         .{ .cbra = .{ .cond = .eq, .a = 1, .b = 2, .then = 0, .@"else" = 0, .then_args = &args, .else_args = &args } },
+        .{ .brtable = .{ .index = 1, .targets = &.{0} } },
         .{ .ret = 1 },
         .{ .ret2 = .{ .a = 1, .b = 2 } },
     };

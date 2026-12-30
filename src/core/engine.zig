@@ -469,6 +469,11 @@ fn withEntry(gpa: std.mem.Allocator, f: *const ir.Func) !ir.Func {
             x.then += 1;
             x.@"else" += 1;
         },
+        .brtable => |*x| {
+            const targets = try g.alloc().dupe(u32, x.targets);
+            for (targets) |*tg| tg.* += 1;
+            x.targets = targets;
+        },
         else => {},
     };
     const a = g.alloc();
@@ -535,6 +540,74 @@ test "engine: a loop function tiers up automatically after hot_calls calls" {
     try t.expectEqual(@as(u32, 1), s.tier_ups);
     try t.expectEqual(@as(u32, 0), s.failed);
     try t.expectEqual(@as(u64, 5), e.calls(id)); // counting stops with tier 0
+}
+
+test "engine: a function with a jump table tiers up, called and calling" {
+    if (!supported) return error.SkipZigTest;
+    const e = try Engine.create(t.allocator, .{ .hot_calls = 5 });
+    defer e.destroy();
+    // The jumps of both go back to the entry block.
+    var pick = try ir.parse(t.allocator,
+        \\func pick 1
+        \\e:
+        \\  v1 = const 3
+        \\  v2 = sub v0 v1
+        \\  brtable v0 zero one two more
+        \\zero:
+        \\  ret v1
+        \\one:
+        \\  v1 = add v1 v1
+        \\  ret v1
+        \\two:
+        \\  ret v0
+        \\more:
+        \\  v0 = copy v2
+        \\  brtable v0 zero e e e
+    );
+    defer pick.deinit();
+    const callee = try e.add(&pick);
+    var sum = try parseFmt(
+        \\func sum 2
+        \\e:
+        \\  v2 = const 1
+        \\  v3 = call {d} v0
+        \\  v1 = add v1 v3
+        \\  v0 = sub v0 v2
+        \\  v4 = const 0
+        \\  v5 = cmp le v0 v4
+        \\  brtable v5 e done
+        \\done:
+        \\  ret v1
+    , .{e.address(callee)});
+    defer sum.deinit();
+    const caller = try e.add(&sum);
+    const model = struct {
+        fn f(n0: i64) i64 {
+            var n = n0;
+            while (true) {
+                if (n == 0) return 3;
+                if (n == 1) return 6;
+                if (n == 2) return 2;
+                if (n == 3) return 3;
+                n -= 3;
+            }
+        }
+    }.f;
+    for (0..20) |k| {
+        const n: i64 = @intCast(k);
+        try t.expectEqual(model(n), e.ptr(callee, Fn1)(n));
+        var want: i64 = 100;
+        var i = n;
+        while (true) {
+            want += model(i);
+            i -= 1;
+            if (i <= 0) break;
+        }
+        try t.expectEqual(want, e.ptr(caller, *const fn (i64, i64) callconv(.c) i64)(n, 100));
+    }
+    try t.expectEqual(Tier.optimized, e.tier(callee));
+    try t.expectEqual(Tier.optimized, e.tier(caller));
+    try t.expectEqual(@as(u32, 0), e.stats().failed);
 }
 
 test "engine: calls through address() are inlined at tier-up" {

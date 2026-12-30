@@ -591,6 +591,9 @@ fn analyze(A: std.mem.Allocator, gpa: std.mem.Allocator, clobbers: *std.ArrayLis
                     };
                     H.reg(hints, c.dst, .rax);
                 },
+                .brtable => |c| if (k.get(c.index) == null) {
+                    needs[c.index] = true;
+                },
                 .cbr => |c| {
                     const p = planCmp(c, &k);
                     if (p.static == null) {
@@ -1493,6 +1496,7 @@ fn Lowering(comptime B: type) type {
                 .bra, .cbra => unreachable, // removed by lowerBlockParams
                 .br => |tg| if (tg != s.next) try b.emit(.jmp, .{s.labels[tg]}),
                 .cbr => |c| try s.cbr(c),
+                .brtable => |c| try s.brtable(c),
                 .ret => |v| {
                     if (s.types[v] != .i64) {
                         try s.fmov(0, s.floc(v), s.types[v]);
@@ -1744,6 +1748,23 @@ fn Lowering(comptime B: type) type {
                 return;
             }
             try s.branch(try s.compare(c), c.then, c.@"else");
+        }
+
+        fn brtable(s: *Self, c: anytype) !void {
+            const b = s.b;
+            const last: u32 = @intCast(c.targets.len - 1);
+            const known: ?u32 = if (last == 0) 0 else if (s.k.get(c.index)) |k| @truncate(@as(u64, @bitCast(k))) else null;
+            if (known) |i| {
+                const tg = c.targets[@min(i, last)];
+                if (tg != s.next) try b.emit(.jmp, .{s.labels[tg]});
+                return;
+            }
+            const r = try s.src(c.index, s0);
+            try b.emit(.alu32RI, .{ .cmp, r, std.math.cast(i32, last) orelse return error.CodeTooLarge });
+            try b.emit(.jcc, .{ .ae, s.labels[c.targets[last]] });
+            try b.emit(.ext, .{ .zx32, s0, r });
+            try b.emit(.jmpTable, .{ s0, s1 });
+            for (c.targets[0..last], 0..) |tg, i| try b.emit(.tableEntry, .{ s.labels[tg], @intCast(i), i + 1 == last });
         }
 
         /// `cmp` into 0/1.

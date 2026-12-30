@@ -108,6 +108,7 @@ pub fn clone(gpa: std.mem.Allocator, f: *const ir.Func) !ir.Func {
                 y.else_args = try a.dupe(ir.VReg, x.else_args);
                 break :blk .{ .cbra = y };
             },
+            .brtable => |x| .{ .brtable = .{ .index = x.index, .targets = try a.dupe(u32, x.targets) } },
             else => op,
         });
         g.blocks.appendAssumeCapacity(.{ .name = try a.dupe(u8, b.name), .ops = ops, .params = try a.dupe(ir.VReg, b.params) });

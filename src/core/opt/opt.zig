@@ -417,6 +417,7 @@ pub fn mapUses(op: *ir.Op, a: std.mem.Allocator, map: []const ir.VReg) std.mem.A
             x.b = map[x.b];
         },
         .bra => |*x| x.args = try mapSlice(a, x.args, map),
+        .brtable => |*x| x.index = map[x.index],
         .cbra => |*x| {
             x.a = map[x.a];
             x.b = map[x.b];

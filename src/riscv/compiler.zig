@@ -291,7 +291,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                 }
                 if (!flip and c.@"else" != bi + 1) try a.j(labels[c.@"else"]);
             },
-            .fconst, .typed, .fcmp, .cvt, .splat, .extract, .int, .un, .cmp, .sel, .loadx, .storex, .vconst, .vun, .vbin, .vshuf, .vsel => unreachable, // rejected by isIntOnly
+            .fconst, .typed, .fcmp, .cvt, .splat, .extract, .int, .un, .cmp, .sel, .loadx, .storex, .vconst, .vun, .vbin, .vshuf, .vsel, .brtable => unreachable, // rejected by isIntOnly
             .ret => |v| {
                 const r = try ctx.get(a, v, s0);
                 if (r != CC.ret) try a.mv(CC.ret, r);

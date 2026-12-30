@@ -106,6 +106,7 @@ const bytes = try m.write(gpa); // the .o file
 | `store.i8/i16/i32 v1 0 v4` | narrow store of the low bits |
 | `v4 = load.u32 v1 0 volatile` / `store v1 8 v4 volatile` | a volatile access, of any load or store form: it happens exactly once, in program order, as one access of its width; the optimizer leaves a function with one as written (object code) |
 | `v4 = load.u32 v1 0 site 7` / `storex v1 v2 0 v4 site 8` | an access that may fault, of any `load`, `store`, `loadx` or `storex` form: like a volatile one, and `CodeBuffer.sites` pairs the number (not 0) with the offset of the one instruction that makes the access, so a signal handler can tell which access faulted (JIT code; the native x86-64 and AArch64 compilers) |
+| `brtable v1 a b c` | goes to label number `v1` (its low 32 bits, unsigned), or to the last label past the end; the labels have no block parameters. The table is in the code, right after the jump (the native x86-64 and AArch64 compilers) |
 
 - Typed signatures and typed calls (a float argument or result, or one of the call extensions
   above) are placed by `src/core/abi.zig`: GP and FP argument registers counted separately (6

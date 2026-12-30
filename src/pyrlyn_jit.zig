@@ -90,6 +90,7 @@ test {
     if (opts.x86_64 and opts.aarch64) _ = @import("wide_ops_tests.zig");
     if (opts.x86_64 and opts.aarch64) _ = @import("vector_ops_tests.zig");
     _ = @import("fault_site_tests.zig");
+    if (opts.x86_64 and opts.aarch64) _ = @import("jump_table_tests.zig");
     _ = @import("tests.zig");
     _ = @import("enc_tests.zig");
     _ = @import("gp_tests.zig");

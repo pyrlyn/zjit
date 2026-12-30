@@ -13,7 +13,7 @@ const opt = @import("opt.zig");
 pub const none: u32 = std.math.maxInt(u32);
 
 /// Successors of block `b` in terminator order: `br`/`bra` give 1, `cbr`/`cbra` give 2
-/// (then, else; both even when equal), `ret` gives 0. The slice points into `buf`.
+/// (then, else; both even when equal), `brtable` its targets, `ret` gives 0. The slice points into `buf` or `f`.
 pub fn succs(f: *const ir.Func, b: u32, buf: *[2]u32) []const u32 {
     const ops = f.blocks.items[b].ops.items;
     if (ops.len == 0) return buf[0..0];
@@ -30,6 +30,7 @@ pub fn succs(f: *const ir.Func, b: u32, buf: *[2]u32) []const u32 {
             buf[1] = x.@"else";
             return buf[0..2];
         },
+        .brtable => |x| return x.targets,
         else => return buf[0..0],
     }
     return buf[0..1];
@@ -90,7 +91,7 @@ pub const Cfg = struct {
         defer gpa.free(post_order);
         var npost: u32 = 0;
         if (n > 0) {
-            const Frame = struct { b: u32, next: u8 };
+            const Frame = struct { b: u32, next: u32 };
             var stack: std.ArrayList(Frame) = .empty;
             defer stack.deinit(gpa);
             const seen = try gpa.alloc(bool, n);

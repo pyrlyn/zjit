@@ -302,6 +302,7 @@ const Links = struct {
                 x.a = root[x.a];
                 x.b = root[x.b];
             },
+            .brtable => |*x| x.index = root[x.index],
             .ret => |*v| v.* = root[v.*],
             .ret2 => |*x| {
                 x.a = root[x.a];
@@ -344,6 +345,7 @@ fn eachRead(o: *const ir.Op, ctx: anytype) void {
             ctx.read(x.a);
             ctx.read(x.b);
         },
+        .brtable => |x| ctx.read(x.index),
         .ret => |v| ctx.read(v),
         inline .call, .bra => |x| for (x.args) |v| ctx.read(v),
         .cbra => |x| {

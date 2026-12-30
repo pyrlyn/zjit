@@ -273,9 +273,15 @@ pub const Instr = union(enum) {
     /// an op without one is ignored). Only for callers that checked the CPU, as `round`.
     vec: struct { SseVec, u4, u4, u8 } align(1),
     vecM: struct { SseVec, u4, Mem, u8 } align(1),
+    /// Jump through the table that follows, by the index in the first register (all 64 bits, below the number of
+    /// entries). The second register is overwritten too. Exactly the entries of the table must come next.
+    jmpTable: struct { Gp, Gp } align(1),
+    /// Entry `n` of the table of a `jmpTable`: the distance of the label from the start of the table. The flag: the
+    /// last entry, after which control never falls through.
+    tableEntry: struct { Label, u32, bool } align(1),
 
     pub const comment_prefix: []const u8 = ";";
-    pub const special: []const []const u8 = &.{ "aluRR", "aluRM", "aluMR", "aluRI", "shiftRCl", "idivR", "cqo", "jcc", "jmp8", "jmp32", "jcc8", "jcc32", "sseRR", "sseRM", "sseMR", "movqXR", "movqRX", "cvtFromInt", "cvtToInt", "setcc", "movzxB", "sseRMop", "sseRRI", "sseRMI", "movdXR", "movdRX", "movsxd", "shiftRI", "neg", "zero32", "pmulld", "callSym", "tlvSym", "tlsGd", "movGot", "leaSym", "loadN", "storeN", "alu32RR", "alu32RM", "alu32RI", "test32RR", "imul32RR", "imul32RM", "imul32RRI", "lea32", "mov32RI", "shiftI", "shiftCl", "divR", "cdq", "ext", "cmov", "bitCount", "round", "vec", "vecM" };
+    pub const special: []const []const u8 = &.{ "aluRR", "aluRM", "aluMR", "aluRI", "shiftRCl", "idivR", "cqo", "jcc", "jmp8", "jmp32", "jcc8", "jcc32", "sseRR", "sseRM", "sseMR", "movqXR", "movqRX", "cvtFromInt", "cvtToInt", "setcc", "movzxB", "sseRMop", "sseRRI", "sseRMI", "movdXR", "movdRX", "movsxd", "shiftRI", "neg", "zero32", "pmulld", "callSym", "tlvSym", "tlsGd", "movGot", "leaSym", "loadN", "storeN", "alu32RR", "alu32RM", "alu32RI", "test32RR", "imul32RR", "imul32RM", "imul32RRI", "lea32", "mov32RI", "shiftI", "shiftCl", "divR", "cdq", "ext", "cmov", "bitCount", "round", "vec", "vecM", "jmpTable", "tableEntry" };
     pub fn emitSpecial(a: anytype, i: Instr, labels: []const core.Label) !void {
         switch (i) {
             inline else => |o, tag| try emitSpecialTyped(a, tag, o, labels),
@@ -438,6 +444,22 @@ pub const Instr = union(enum) {
             } else return error.InvalidOperand,
             .vec => try a.sse(o[0], o[1], o[2], o[3]),
             .vecM => try a.sseM(o[0], o[1], o[2], o[3]),
+            .jmpTable => {
+                // The table starts right after the jump, `len` bytes after the lea.
+                const len = 10;
+                a.inst(.lea, .{ gp.r64(o[1]), gp.rip(len, .q) }) catch |e| return mapGp(e);
+                const at = a.buf.offset();
+                a.inst(.movsxd, .{ gp.r64(o[0]), gp.dword(x.ptrIdx(o[1], o[0], .x4, 0)) }) catch |e| return mapGp(e);
+                try a.addRR(o[0], o[1]);
+                try a.jmpR(o[0]);
+                // Some registers make the load longer.
+                if (a.buf.offset() - at != len) return error.InvalidOperand;
+            },
+            .tableEntry => {
+                const at = a.buf.offset();
+                try a.buf.emitBytes(&.{ 0, 0, 0, 0 });
+                try a.buf.addFixup(.{ .at = at, .base = at -% 4 * o[1], .label = labels[o[0].id].id, .kind = .rel32 });
+            },
             .jmp8 => try rawBranch(a.buf, &.{0xEB}, true, labels[o[0].id]),
             .jmp32 => try rawBranch(a.buf, &.{0xE9}, false, labels[o[0].id]),
             .jcc8 => try rawBranch(a.buf, &.{0x70 + @as(u8, @backingInt(o[0]))}, true, labels[o[1].id]),
@@ -464,6 +486,7 @@ pub const Instr = union(enum) {
     pub fn isTerminator(i: Instr) bool {
         return switch (i) {
             .jmp, .jmp8, .jmp32, .jmpR, .ret => true,
+            .tableEntry => |o| o[2],
             else => false,
         };
     }
@@ -636,6 +659,8 @@ fn formatInstImpl(gpa: std.mem.Allocator, out: *std.ArrayList(u8), i: Instr) !vo
         .shiftCl => |o| try out.print(gpa, "{s} {s}{s}, cl", .{ @tagName(o[0]), @tagName(o[2]), if (o[1]) "" else ".d" }),
         .divR => |o| try out.print(gpa, "{s} {s}{s}", .{ @tagName(o[0]), @tagName(o[2]), if (o[1]) "" else ".d" }),
         .cdq => try out.appendSlice(gpa, "cdq"),
+        .jmpTable => |o| try out.print(gpa, "lea {s}, [rip + table]; movsxd {s}, [{s} + {s}*4]; add {s}, {s}; jmp {s}", .{ @tagName(o[1]), @tagName(o[0]), @tagName(o[1]), @tagName(o[0]), @tagName(o[0]), @tagName(o[1]), @tagName(o[0]) }),
+        .tableEntry => |o| try out.print(gpa, ".long L{d} - table", .{o[0].id}),
         .ext => |o| try out.print(gpa, "{s} {s}, {s}", .{ @tagName(o[0]), @tagName(o[1]), @tagName(o[2]) }),
         .cmov => |o| try out.print(gpa, "cmov{s} {s}, {s}", .{ @tagName(o[0]), @tagName(o[1]), @tagName(o[2]) }),
         .bitCount => |o| try out.print(gpa, "{s} {s}, {s}{s}", .{ @tagName(o[0]), @tagName(o[2]), @tagName(o[3]), if (o[1]) "" else " (32)" }),
