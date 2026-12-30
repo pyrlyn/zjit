@@ -1780,6 +1780,14 @@ fn Emitter(comptime Asm: type) type {
             try e.mem(load, k, rt, m.base, m.disp);
         }
 
+        /// The last instruction is the access `n` (0: one that does not fault).
+        fn mayFault(e: *const Self, n: u32) !void {
+            if (n == 0) return;
+            if (comptime !@hasField(Asm, "buf")) return error.UnsupportedType;
+            const buf = e.a.buf;
+            try buf.sites.append(buf.gpa, .{ .at = buf.offset() - 4, .site = n });
+        }
+
         // ---- branches ----
         const reach: u32 = (1 << 18) - 16;
         /// The b.cond/cbz range (±1 MiB) may not reach block `target` (`labels.len` = epilog).
@@ -2431,10 +2439,12 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                     if (x.ty == .i64) {
                         const d = e.dst(x.dst);
                         try e.mem(true, enc.memOfWidth(x.width, x.signed), d, base, disp);
+                        try e.mayFault(x.site);
                         try e.put(x.dst, d);
                     } else {
                         const d = e.fdst(x.dst, fs0);
                         try e.mem(true, vectorMem(f, x.dst, x.ty), d, base, disp);
+                        try e.mayFault(x.site);
                         try e.fput(x.dst, d);
                     }
                 },
@@ -2448,6 +2458,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                         const base, const disp = try e.address(&fw, x.base, x.disp, sbase, slot_offs);
                         try e.mem(false, vectorMem(f, x.src, x.ty), src, base, disp);
                     }
+                    try e.mayFault(x.site);
                 },
                 .slot => |x| {
                     cs.set(x.dst, null);
@@ -2615,10 +2626,12 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                     if (x.ty == .i64) {
                         const d = e.dst(x.dst);
                         try e.memIndexed(true, enc.memOfWidth(x.width, x.signed), d, m);
+                        try e.mayFault(x.site);
                         try e.put(x.dst, d);
                     } else {
                         const d = e.fdst(x.dst, fs0);
                         try e.memIndexed(true, enc.memOf(x.ty), d, m);
+                        try e.mayFault(x.site);
                         try e.fput(x.dst, d);
                     }
                     cs.set(x.dst, null);
@@ -2629,6 +2642,7 @@ pub fn lower(backing: std.mem.Allocator, f0: *const ir.Func, a: anytype, opts: O
                         const src = if (cs.zero(x.src)) zr else try e.get(x.src, s0, true);
                         try e.memIndexed(false, enc.memOfWidth(x.width, false), src, m);
                     } else try e.memIndexed(false, enc.memOf(x.ty), try e.fget(x.src, fs0), m);
+                    try e.mayFault(x.site);
                 },
                 .cbr => |x| if (e.flags) |c| {
                     e.flags = null;

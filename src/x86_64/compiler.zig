@@ -1395,10 +1395,12 @@ fn Lowering(comptime B: type) type {
                     if (c.ty == .i64) {
                         const w = s.dst(c.dst);
                         if (c.width == .w64) try b.emit(.movRM, .{ w, m }) else try b.emit(.loadN, .{ loadKind(c.width, c.signed), w, m });
+                        try s.mayFault(c.site);
                         try s.put(c.dst, w);
                     } else {
                         const w = s.fdst(c.dst);
                         try b.emit(.sseRM, .{ movFor(c.ty, false), w, m });
+                        try s.mayFault(c.site);
                         try s.fput(c.dst, w);
                     }
                 },
@@ -1418,6 +1420,7 @@ fn Lowering(comptime B: type) type {
                     } else {
                         try b.emit(.movMR, .{ m, try s.src(c.src, s0) });
                     } else try b.emit(.movMR, .{ m, try s.src(c.src, s0) });
+                    try s.mayFault(c.site);
                 },
                 .fconst => |c| {
                     const w = s.fdst(c.dst);
@@ -1438,32 +1441,18 @@ fn Lowering(comptime B: type) type {
                     if (c.ty == .i64) {
                         const w = s.dst(c.dst);
                         if (c.width == .w64) try b.emit(.movRM, .{ w, m }) else try b.emit(.loadN, .{ loadKind(c.width, c.signed), w, m });
+                        try s.mayFault(c.site);
                         try s.put(c.dst, w);
                     } else {
                         const w = s.fdst(c.dst);
                         try b.emit(.sseRM, .{ movFor(c.ty, false), w, m });
+                        try s.mayFault(c.site);
                         try s.fput(c.dst, w);
                     }
                 },
                 .storex => |c| {
-                    var m = try s.indexed(c);
-                    if (c.ty != .i64) return b.emit(.sseMR, .{ movFor(c.ty, false), m, try s.fsrc(c.src, fs0) });
-                    const known = s.k.get(c.src);
-                    if (c.width == .w64) if (known) |k| if (fitsImm(k)) {
-                        s.folded_imm += 1;
-                        return b.emit(.movMI, .{ m, @intCast(k) });
-                    };
-                    const l: ?Loc = if (known == null) try s.loc(c.src) else null;
-                    const r = if (l != null and l.? == .reg) l.?.reg else blk: {
-                        // The address may hold both scratch registers.
-                        if (m.index == s0) {
-                            try b.emit(.lea, .{ s1, m });
-                            m = x.ptr(s1, 0);
-                        }
-                        if (l) |q| try s.movTo(s0, q) else try s.materialize(s0, known.?);
-                        break :blk s0;
-                    };
-                    if (c.width == .w64) try b.emit(.movMR, .{ m, r }) else try b.emit(.storeN, .{ storeKind(c.width), m, r });
+                    try s.storex(c);
+                    try s.mayFault(c.site);
                 },
                 .typed => |c| try s.typed(c),
                 .vconst, .vun, .vbin, .vshuf, .vsel => {
@@ -1876,6 +1865,35 @@ fn Lowering(comptime B: type) type {
                 break :blk s0;
             } else try s.src(c.index, s0);
             return x.ptrIdx(r, i, .x1, c.disp);
+        }
+
+        /// Its last instruction is the access.
+        fn storex(s: *Self, c: anytype) !void {
+            var m = try s.indexed(c);
+            if (c.ty != .i64) return s.b.emit(.sseMR, .{ movFor(c.ty, false), m, try s.fsrc(c.src, fs0) });
+            const known = s.k.get(c.src);
+            if (c.width == .w64) if (known) |k| if (fitsImm(k)) {
+                s.folded_imm += 1;
+                return s.b.emit(.movMI, .{ m, @intCast(k) });
+            };
+            const l: ?Loc = if (known == null) try s.loc(c.src) else null;
+            const r = if (l != null and l.? == .reg) l.?.reg else blk: {
+                // The address may hold both scratch registers.
+                if (m.index == s0) {
+                    try s.b.emit(.lea, .{ s1, m });
+                    m = x.ptr(s1, 0);
+                }
+                if (l) |q| try s.movTo(s0, q) else try s.materialize(s0, known.?);
+                break :blk s0;
+            };
+            if (c.width == .w64) try s.b.emit(.movMR, .{ m, r }) else try s.b.emit(.storeN, .{ storeKind(c.width), m, r });
+        }
+        /// The last instruction is the access `n` (0: one that does not fault).
+        fn mayFault(s: *Self, n: u32) !void {
+            if (n == 0) return;
+            // The nodes of `lower` have no offset yet.
+            if (comptime !tracksUnwind(B)) return error.UnsupportedType;
+            try s.b.site(n);
         }
 
         // ---- machine integers ----

@@ -79,6 +79,14 @@ pub const Reloc = struct {
     addend: i64 = 0,
 };
 
+/// The instruction of a memory access that may fault (`ir.Op` `site`): a signal handler that finds the program there
+/// knows which access it was.
+pub const Site = struct {
+    /// Offset of the instruction.
+    at: u32,
+    site: u32,
+};
+
 pub const Fixup = struct {
     /// Offset of the field (x86) or of the instruction word (a64).
     at: u32,
@@ -131,6 +139,8 @@ pub const CodeBuffer = struct {
     fixups: std.ArrayList(Fixup) = .empty,
     /// Symbol references for a linker (`Reloc`); empty for code the JIT runs.
     relocs: std.ArrayList(Reloc) = .empty,
+    /// Accesses that may fault, in the order of the code.
+    sites: std.ArrayList(Site) = .empty,
     /// Limits (set after `init`): code size in bytes (<= `max_code_size`) and label count.
     max_size: usize = max_code_size,
     max_labels: u32 = std.math.maxInt(u32),
@@ -159,6 +169,7 @@ pub const CodeBuffer = struct {
         self.labels.deinit(self.gpa);
         self.fixups.deinit(self.gpa);
         self.relocs.deinit(self.gpa);
+        self.sites.deinit(self.gpa);
         self.clearForeign();
         self.* = undefined;
     }
@@ -171,6 +182,7 @@ pub const CodeBuffer = struct {
         self.labels.clearRetainingCapacity();
         self.fixups.clearRetainingCapacity();
         self.relocs.clearRetainingCapacity();
+        self.sites.clearRetainingCapacity();
         self.clearForeign();
     }
 
