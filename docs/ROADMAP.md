@@ -42,6 +42,48 @@ Done and merged:
   float signatures and calls, frame slots, symbol addresses and calls, narrow memory) on the
   x86-64 and AArch64 Compilers; see [[OBJECT_FILES]].
 
+## Open work, 2026-12-31
+
+As of main `989e7a0` the latest release is v0.4.0; 69 commits on main came after it, bug fixes included. On the last CI
+run on main Linux and Windows passed, and no hosted runner picked up the macOS job. The numbers below refer to
+"Remaining, by priority", which follows.
+
+**P1**
+
+- [ ] **Release after v0.4.0.** Users who pin a release get the fixes of
+  [#131](https://github.com/pyrlyn/zjit/pull/131) and [#132](https://github.com/pyrlyn/zjit/pull/132). Done when CI is
+  green on the three systems for the commit and the notes list the changes to the C API and the IR. Source: [[Status]].
+
+**P2**
+
+- [ ] **The optimizer and the newer operations.** Functions with narrow memory, frame slots or machine operations are
+  left alone today. Done when the passes handle them, or skip only the operation. Source: Limits in
+  [#159](https://github.com/pyrlyn/zjit/pull/159), [#162](https://github.com/pyrlyn/zjit/pull/162), [[OPTIMIZER]].
+- [ ] **Float and vector IR on x86-32 and RV64.** Done when both compilers lower floats, and vectors work or are
+  refused for a documented reason. Source: item 2, [[FLOAT_LOWERING]].
+- [ ] **Register allocator.** Lifetime holes, splitting of intervals, spill weights by loop depth. Done when
+  benchmarks show the gain and the random-program tests cover them. Source: item 3, [[#3. Register allocator]].
+- [ ] **Object files.** COFF, typed functions on Win64, variables and types in DWARF. Done when a Windows program
+  links an object of zjit and a debugger shows a variable. Source: item 7, [[OBJECT_FILES#Limitations]].
+- [ ] **bc2jit.** Calls, floats, more than four arguments. Done when each has a test on every architecture. The
+  ZKotlin side is a separate change. Source: item 5.
+
+**P3**
+
+- [ ] **Builder and assembler gaps.** SIMD forms and `inst(mnemonic, ...)` in the Builders, the remaining x86-64
+  operand forms, execution tests for AVX-512. Done when the forms can be used and tested. Source: items 1 and 4,
+  [TODO-ARCHES.md](../TODO-ARCHES.md).
+- [ ] **Other architectures.** Only if someone needs them. Source: item 6.
+
+**In progress**
+
+- A fix for wrong results after inlining: draft [#162](https://github.com/pyrlyn/zjit/pull/162).
+- Machine operations for typed functions, a stack of drafts in this order: liveness
+  [#158](https://github.com/pyrlyn/zjit/pull/158), integers [#159](https://github.com/pyrlyn/zjit/pull/159), vectors
+  [#160](https://github.com/pyrlyn/zjit/pull/160), faulting accesses [#161](https://github.com/pyrlyn/zjit/pull/161),
+  jump tables [#163](https://github.com/pyrlyn/zjit/pull/163), shorter x86-64 code
+  [#164](https://github.com/pyrlyn/zjit/pull/164).
+
 ## Remaining, by priority
 
 1. Builder: SIMD forms and the generated `inst(mnemonic, ...)` path.
